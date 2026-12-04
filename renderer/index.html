@@ -60,6 +60,7 @@
         <div class="picker-spark" data-spark></div>
         <h2 class="picker-title" id="picker-title">¿Con qué empezamos?</h2>
         <p class="picker-sub">Elige un preset para esta pestaña · teclas <kbd>1</kbd>–<kbd>9</kbd></p>
+        <label class="picker-incog" title="Nueva pestaña de incógnito: Ctrl+Shift+N"><input type="checkbox" id="picker-incog" /><span>De incógnito</span><span class="pi-d">· se borra al cerrar la pestaña y no entra en la memoria</span></label>
         <div id="preset-grid"></div>
       </div>
     </section>
@@ -148,6 +149,7 @@
     </div>
     <header class="artifact-head">
       <button type="button" class="art-crumb"></button>
+      <span class="art-vers branch-nav" hidden></span>
       <span class="art-status"></span>
       <div class="artifact-tabs" role="tablist"></div>
       <span class="art-actions">
@@ -307,11 +309,71 @@
       </header>
       <div class="hist-search">
         <svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 3.5 3.5"/></svg>
-        <input id="hist-input" type="text" placeholder="Buscar por título, mensaje o carpeta" spellcheck="false" aria-label="Buscar conversaciones" aria-controls="hist-list">
+        <input id="hist-input" type="text" placeholder="Buscar por título, carpeta o lo que se dijo" spellcheck="false" aria-label="Buscar conversaciones" aria-controls="hist-list">
         <button type="button" id="hist-scope" class="hist-scope" title="Tab: esta carpeta o todas"></button>
       </div>
       <div id="hist-list" class="hist-list" role="listbox" aria-label="Conversaciones"></div>
       <footer class="hist-foot"><kbd>↑</kbd><kbd>↓</kbd> moverse · <kbd>Enter</kbd> abrir · <kbd>Tab</kbd> esta carpeta o todas · <kbd>Esc</kbd> cerrar</footer>
+    </div>
+  </dialog>
+
+  <!-- Página del proyecto (un preset): sus conversaciones, instrucciones, memoria y archivos de conocimiento -->
+  <dialog id="project-dialog" aria-labelledby="proj-name">
+    <div class="proj">
+      <nav class="settings-nav proj-nav">
+        <div class="proj-head"><span id="proj-avatar"></span><h2 id="proj-name"></h2></div>
+        <button type="button" class="proj-cwd" id="proj-cwd" title="Abrir la carpeta"></button>
+        <button type="button" data-ptab="convs" class="active">Conversaciones</button>
+        <button type="button" data-ptab="instr">Instrucciones</button>
+        <button type="button" data-ptab="mem">Memoria</button>
+        <button type="button" data-ptab="files">Archivos</button>
+        <div class="proj-actions">
+          <button type="button" class="btn primary" id="proj-new">Nueva conversación</button>
+          <button type="button" class="btn" id="proj-edit">Editar preset</button>
+        </div>
+      </nav>
+      <div class="settings-body proj-body">
+        <button type="button" class="keys-close proj-close" id="proj-close" title="Cerrar (Esc)" aria-label="Cerrar"><svg viewBox="0 0 20 20"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></svg></button>
+        <section data-ppanel="convs" class="active">
+          <h3>Conversaciones</h3>
+          <div class="hist-search">
+            <svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 3.5 3.5"/></svg>
+            <input id="proj-q" type="text" placeholder="Buscar por título o lo que se dijo" spellcheck="false" aria-label="Buscar en las conversaciones del proyecto">
+          </div>
+          <div id="proj-convs" class="hist-list proj-list"></div>
+        </section>
+        <section data-ppanel="instr">
+          <h3>Instrucciones</h3>
+          <div class="field">
+            <span class="field-label">Del preset</span>
+            <span class="field-help">Se añaden al prompt de sistema de cada conversación nueva del proyecto (son las mismas que en Editar preset).</span>
+            <textarea id="proj-instr" rows="6" placeholder="Por ejemplo: «Escribe en tono formal y cita siempre la fuente»"></textarea>
+          </div>
+          <div class="field">
+            <span class="field-label">CLAUDE.md de la carpeta <span class="status" id="proj-md-state"></span></span>
+            <span class="field-help">Claude Code lo lee al empezar cada conversación en esta carpeta, también desde la terminal: <code id="proj-md-path"></code></span>
+            <textarea id="proj-md" rows="12" spellcheck="false"></textarea>
+          </div>
+          <div class="row sched-foot"><span id="proj-msg" class="field-help"></span><button type="button" class="btn primary" id="proj-save">Guardar</button></div>
+        </section>
+        <section data-ppanel="mem">
+          <h3>Memoria</h3>
+          <p class="field-help proj-intro">Lo que Claude Code ha ido apuntando sobre esta carpeta (memoria automática). <code>MEMORY.md</code> es el índice que se carga en cada conversación.</p>
+          <div class="mem-wrap">
+            <div id="proj-mem-files" class="mem-files"></div>
+            <div class="mem-editor">
+              <textarea id="proj-mem-text" class="mem-text" spellcheck="false" placeholder="Vacío"></textarea>
+              <div class="row sched-foot"><span id="proj-mem-msg" class="field-help"></span><button type="button" class="btn" id="proj-mem-del">Eliminar</button><button type="button" class="btn primary" id="proj-mem-save">Guardar</button></div>
+            </div>
+          </div>
+        </section>
+        <section data-ppanel="files">
+          <h3>Archivos de conocimiento</h3>
+          <p class="field-help proj-intro">Documentos de referencia del proyecto (manuales, normas, plantillas…). Claude sabe que están y los lee cuando le hacen falta, así que no gastan contexto hasta entonces. Valen para las conversaciones que se abran a partir de ahora.</p>
+          <div id="proj-files" class="proj-files"></div>
+          <button type="button" class="btn" id="proj-add">Añadir archivos…</button>
+        </section>
+      </div>
     </div>
   </dialog>
 
@@ -462,6 +524,14 @@
             </div>
           </div>
           <span class="field-help">El de pantalla deja antes recortar una zona (como Impr. Pant.) y la adjunta a lo que pidas. Un clic sin arrastrar sigue sin imagen, como el de preguntar.</span>
+          <label class="switch-row only-desktop">
+            <span><span class="field-label">Adjuntar la ventana activa</span><span class="field-help">El atajo de preguntar manda también una captura de la ventana que estás usando, para que Claude la vea sin recortar nada. Gasta algo más de plan.</span></span>
+            <input type="checkbox" name="voiceWindowShot" class="switch">
+          </label>
+          <label class="switch-row">
+            <span><span class="field-label">Conversación por voz</span><span class="field-help">Lee las respuestas en voz alta con la voz del sistema y vuelve a escucharte, como una llamada. Para cortarle, pulsa el atajo o haz clic en el bocadillo; termina si no dices nada o con <kbd>Esc</kbd>. También se cambia desde el bocadillo.</span></span>
+            <input type="checkbox" name="voiceTalk" class="switch">
+          </label>
           <div class="field">
             <span class="field-label">Preset de sus pestañas</span>
             <select name="voicePreset"></select>
@@ -695,16 +765,31 @@
               <span class="field-help">Se añade a tu Claude Code (ámbito usuario), como <code>claude mcp add-json</code>: también lo verás en la terminal.</span></div>
             <div class="row ext-add-foot"><span id="mcp-msg" class="field-help"></span><button type="button" class="btn primary" id="mcp-save">Añadir</button></div>
           </details>
+          <details class="ext-add" id="mcpb-add">
+            <summary>+ Instalar extensión de escritorio (.mcpb)</summary>
+            <div class="mcpb-drop" id="mcpb-drop">Suelta aquí un archivo <code>.mcpb</code> o <button type="button" class="link" id="mcpb-pick">elígelo…</button>
+              <span class="field-help">Las extensiones de Claude para escritorio: se descomprimen en la carpeta de datos de la app y se añaden a tu Claude Code como MCP de usuario.</span></div>
+            <div id="mcpb-form" hidden></div>
+            <div class="row ext-add-foot"><span id="mcpb-msg" class="field-help"></span><button type="button" class="btn primary" id="mcpb-save" hidden>Instalar</button></div>
+          </details>
         </section>
 
         <section data-panel="sched">
           <h3>Tareas programadas</h3>
-          <p class="field-help" style="margin:-10px 0 14px">A su hora, la app abre una pestaña con el preset elegido y le manda el prompt; al terminar te avisa y el resultado queda en esa pestaña. Funcionan mientras la app está abierta (también en la bandeja); si estaba cerrada a su hora, se lanzan al abrirla, como mucho 12 h después.</p>
+          <p class="field-help" style="margin:-10px 0 14px">A su hora, la app abre una pestaña con el preset elegido y le manda el prompt; al terminar te avisa y el resultado queda en esa pestaña. Funcionan mientras la app está abierta (también en la bandeja); si estaba cerrada a su hora, se lanzan al abrirla, como mucho 12 h después. Para que se ejecute con el PC apagado, elige «En la nube».</p>
           <div id="sched-list" class="sched-list"></div>
           <div id="sched-edit" class="sched-edit" hidden>
             <div class="row">
               <div class="field" style="flex:1"><span class="field-label">Nombre</span><input id="sched-name" placeholder="p. ej. Resumen del correo"></div>
               <div class="field" style="flex:1"><span class="field-label">Preset</span><select id="sched-preset"></select></div>
+            </div>
+            <div class="field">
+              <span class="field-label">Dónde</span>
+              <div class="segmented">
+                <label><input type="radio" name="schedWhere" value="local"><span>En este PC</span></label>
+                <label><input type="radio" name="schedWhere" value="cloud"><span>En la nube</span></label>
+              </div>
+              <span class="field-help" id="sched-cloud-help" hidden>Se crea como rutina de Claude Code en claude.ai y se ejecuta allí, con el PC apagado: en un entorno en la nube, sin tus archivos de este equipo (puede clonar un repositorio de GitHub y usar tus conectores). Al guardar se abre una pestaña con <code>/schedule</code> para terminar de crearla; luego se gestiona desde «Rutinas en la nube».</span>
             </div>
             <div class="field"><span class="field-label">Prompt</span><textarea id="sched-prompt" rows="4" placeholder="Lo que Claude debe hacer cada vez"></textarea></div>
             <div class="field">
@@ -723,7 +808,7 @@
             </div>
             <div class="row sched-foot"><span id="sched-msg" class="field-help"></span><button type="button" class="btn" id="sched-cancel">Cancelar</button><button type="button" class="btn primary" id="sched-save">Guardar tarea</button></div>
           </div>
-          <div><button type="button" class="btn sm" id="sched-add">+ Nueva tarea</button></div>
+          <div class="row"><button type="button" class="btn sm" id="sched-add">+ Nueva tarea</button><button type="button" class="btn sm" id="sched-cloud-list" title="Ver, ejecutar o cambiar tus rutinas de claude.ai (/schedule)">Rutinas en la nube</button></div>
         </section>
 
         <section data-panel="memory">

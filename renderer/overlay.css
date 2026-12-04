@@ -79,6 +79,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .chip img { height: 18px; border-radius: 4px; }
 #shot.off { opacity: .5; text-decoration: line-through; }
 #open { padding: 0 10px; }
+.chip.icon { padding: 0 5px; width: 28px; justify-content: center; }
+#talk .mute { display: none; }
+#talk:not(.on) .waves { display: none; }
+#talk:not(.on) .mute { display: inline; }
+#talk.on { color: var(--accent); border-color: var(--accent-soft); }
+.speak #orb svg { animation: breathe 1s ease-in-out infinite; }
 .send { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--accent); color: #fff; }
 .send:hover { filter: brightness(1.08); }
 .send svg { stroke-width: 2.1; }

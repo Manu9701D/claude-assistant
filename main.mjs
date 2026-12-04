@@ -1,11 +1,11 @@
-import { app, BrowserWindow, WebContentsView, Tray, Menu, ipcMain, globalShortcut, nativeImage, nativeTheme, safeStorage, shell, dialog, Notification, screen, systemPreferences, desktopCapturer } from 'electron';
+import { app, BrowserWindow, WebContentsView, Tray, Menu, ipcMain, globalShortcut, nativeImage, nativeTheme, safeStorage, shell, dialog, Notification, screen, systemPreferences, desktopCapturer, session } from 'electron';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import readline from 'node:readline';
 import { EventEmitter } from 'node:events';
 import { createAssist } from './assist.mjs';
@@ -13,6 +13,10 @@ import { createWhatsApp } from './whatsapp.mjs';
 import { createAccounts } from './accounts.mjs';
 import { createTerminals, terminalClaude, sessionExists } from './terminals.mjs';
 import { createTermChat, unwrapPasted } from './termchat.mjs';
+import { createSearch } from './search.mjs';
+import { createIncognito } from './incognito.mjs';
+import { readMcpb, installMcpb, removeMcpbDir } from './mcpb.mjs';
+import { createBrowser, BROWSER_PARTITION } from './browser.mjs';
 import { createHttpMcp } from './mcp-http.mjs';
 import { createUnixJobs } from './unix-jobs.mjs';
 import { readOutput, stopTask } from './bgtasks.mjs';
@@ -85,6 +89,8 @@ const DEFAULTS = {
   shotHotkey: 'Control+Alt+S', // recortar la pantalla y pedir algo sobre ella (ver assist.mjs)
   voiceModel: 'sonnet',    // modelo de la pestaña de voz ('' = el del preset o el general)
   voiceEffort: 'low',      // effort de la pestaña de voz ('' = el del preset o el general)
+  voiceWindowShot: false,  // el atajo de voz adjunta la ventana que estás usando (Windows y macOS)
+  voiceTalk: false,        // modo conversación: lee la respuesta en voz alta y vuelve a escuchar (ver tts.mjs)
   whatsappView: 'hidden',  // ventana de WhatsApp en segundo plano: 'hidden' | 'second' (se ve en la segunda pantalla, sin foco)
   autoStart: true,
   claudePath: '',          // vacío = el Claude Code que trae el SDK
@@ -724,8 +730,19 @@ const findPreset = (id) => (id ? config.presets.find((p) => p.id === id) : null)
 
 // ---------- Modo terminal: el `claude` interactivo en cada pestaña (sin SDK) ----------
 const CHROME_ASK_NOTE = 'Usa Claude in Chrome (el navegador) solo si el usuario lo pide expresamente o después de preguntarle.';
+const INCOGNITO_NOTE = 'Esta conversación es de incógnito: se borra al cerrar la pestaña. No guardes nada de ella en la memoria ni en archivos CLAUDE.md, salvo que el usuario te lo pida expresamente.';
+// Pestañas de incógnito: lo que Claude Code guarde de sus sesiones se borra al cerrarlas (incognito.mjs)
+const incognito = createIncognito({ home: HOME, dataDir: DATA_DIR, log: (m) => logError('incógnito')(m) });
 // Vista de chat de esas pestañas: lee su transcripción y responde a sus preguntas y permisos (termchat.mjs)
-const termchat = createTermChat({ emit: sessionEvent, write: (id, data) => terminals.write(id, data), ctxLimits });
+const termchat = createTermChat({
+  emit: sessionEvent, write: (id, data) => terminals.write(id, data), ctxLimits,
+  // Las sesiones de una pestaña de incógnito (también las de /clear), para borrarlas al cerrarla
+  onSession: (conv, sid) => {
+    if (!conv.incognito) return;
+    incognito.track(sid);
+    if (!conv.incogSids?.includes(sid)) conv.incogSids = [...(conv.incogSids || []), sid];
+  },
+});
 // Ventana de contexto y umbral de compactado de cada pestaña, según su modelo (Opus 5.5: 1M; Haiku: 200k…)
 // y el límite de Configuración (vacío: el máximo del modelo). Se piden una vez por modelo a una sonda
 // que se cierra al responder (sin llamadas a la API); mientras, 200k
@@ -800,10 +817,17 @@ function terminalCommand(conv) {
   if (conv.effort) args.push('--effort', conv.effort);
   if (conv.permissionMode) args.push('--permission-mode', conv.permissionMode);
   args.push('--exclude-dynamic-system-prompt-sections');
-  const notes = [preset?.whatsapp && WHATSAPP_NOTE, DESKTOP_MCP && preset?.desktop && DESKTOP_NOTE, preset?.chrome && preset?.chromeAsk && CHROME_ASK_NOTE];
+  // Control desde el móvil (Remote Control de Claude Code): la sesión aparece en la app de Claude del teléfono y en claude.ai/code
+  if (conv.remote) args.push('--remote-control', String(conv.title || 'Claude Assistant').slice(0, 60));
+  // Archivos de conocimiento del proyecto: Claude sabe que existen y los lee cuando hacen falta
+  const knowledge = (preset?.knowledge || []).filter((f) => f && fs.existsSync(f));
+  const notes = [knowledge.length && `Archivos de conocimiento de este proyecto (consúltalos con Read cuando sean útiles para lo que se pide; no hace falta leerlos todos al empezar):
+${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE, DESKTOP_MCP && preset?.desktop && DESKTOP_NOTE, preset?.chrome && preset?.chromeAsk && CHROME_ASK_NOTE, conv.incognito && INCOGNITO_NOTE];
   const append = [LANGUAGE_NOTE, config.systemPrompt?.trim(), preset?.instructions?.trim(), ...notes].filter(Boolean).join('\n\n');
   if (append) args.push('--append-system-prompt', append);
-  for (const d of (preset?.addDirs || []).filter((x) => x && fs.existsSync(x))) args.push('--add-dir', d);
+  const inCwd = (f) => conv.cwd && !path.relative(conv.cwd, f).startsWith('..') && !path.isAbsolute(path.relative(conv.cwd, f));
+  const dirs = [...(preset?.addDirs || []).filter((x) => x && fs.existsSync(x)), ...knowledge.filter((f) => !inCwd(f)).map((f) => path.dirname(f))];
+  for (const d of [...new Set(dirs)]) args.push('--add-dir', d);
   if (preset?.chrome) args.push('--chrome');
   const settings = {};
   const off = extOff(preset, conv.ext);
@@ -813,6 +837,8 @@ function terminalCommand(conv) {
   // En blanco sin ninguno encendido a mano: ni los de claude.ai ni los de ~/.claude.json (aunque aún no se conozca la lista)
   const bare = off.bare && !Object.values(conv.ext?.mcp || {}).includes(true);
   if (bare) { settings.disableClaudeAiConnectors = true; args.push('--strict-mcp-config'); }
+  if (conv.outputStyle) settings.outputStyle = conv.outputStyle; // estilo de respuesta (menú +)
+  if (conv.incognito) settings.autoMemoryEnabled = false;
   if (off.skills.length) settings.skillOverrides = Object.fromEntries(off.skills.map((n) => [n, 'off']));
   const hooks = termchat.hookSettings(conv.id);
   if (hooks) settings.hooks = hooks;
@@ -859,7 +885,7 @@ function withAccount(env, key) {
 }
 
 // Una pestaña nueva: con preset (su carpeta, modelo, modo e instrucciones) o en blanco
-function createTerminalTab({ presetId, cwd, id = crypto.randomUUID(), restore, model, effort, account = null } = {}) {
+function createTerminalTab({ presetId, cwd, id = crypto.randomUUID(), restore, model, effort, account = null, incognito: incog = false } = {}) {
   const preset = findPreset(presetId);
   if (preset?.cwd) fs.mkdirSync(preset.cwd, { recursive: true });
   const dir = [restore?.cwd, cwd, preset?.cwd, config.cwd].find((d) => d && fs.existsSync(d)) || os.homedir();
@@ -876,9 +902,15 @@ function createTerminalTab({ presetId, cwd, id = crypto.randomUUID(), restore, m
     resume: !!restore?.resume,
     sessionId: restore?.sessionId || '',
     account: restore ? restore.account || null : account,
+    remote: !!restore?.remote,
+    outputStyle: restore?.outputStyle ?? (preset?.outputStyle || ''),
+    // Retomar del historial no la vuelve de incógnito (ya se guardó)
+    incognito: !!(restore ? restore.incognito : incog),
+    incogSids: restore?.incogSids || [],
     busy: false,
     messages: [], prompts: [], queue: [], tasks: [],
   });
+  if (conv.incognito) incognito.track(conv.sessionId || conv.id);
   termchat.attach(conv);
   return conv;
 }
@@ -891,6 +923,9 @@ whatsapp.mcpConfig(); // su servidor MCP ya escuchando cuando se abra la primera
 const assist = createAssist({
   dir: __dirname,
   getConfig: () => config,
+  // El interruptor del bocadillo: se guarda y lo ven las ventanas (Configuración › General)
+  setConfig: (patch) => { Object.assign(config, patch); saveConfig(); for (const w of appWins) post(w, 'config:changed', publicConfig()); },
+  log: (m) => logError('voz')(m),
   getConv: (id) => terminals.get(id),
   createTab: (opts) => {
     const conv = createTerminalTab(opts);
@@ -904,6 +939,16 @@ const assist = createAssist({
 
 // ---------- Tareas programadas ----------
 // Se lanzan en la ventana principal, con su cuenta, en una pestaña nueva en segundo plano
+// Pestaña nueva con el preset de la tarea y su prompt ya enviado
+function launchSchedTab(s) {
+  const conv = createTerminalTab({ presetId: s.presetId, account: accountOfWin(win) });
+  conv.title = s.name;
+  conv.fixedTitle = true;
+  terminals.start(conv.id);
+  post(win, 'ui:adopt-tab', { conv });
+  termchat.send(conv.id, { text: s.prompt, images: [] });
+  return conv;
+}
 const schedules = createSchedules({
   list: () => config.schedules || [],
   update: (id, patch) => {
@@ -913,15 +958,7 @@ const schedules = createSchedules({
     saveConfig();
     for (const w of appWins) post(w, 'config:changed', publicConfig());
   },
-  launch: (s) => {
-    const conv = createTerminalTab({ presetId: s.presetId, account: accountOfWin(win) });
-    conv.title = s.name;
-    conv.fixedTitle = true;
-    terminals.start(conv.id);
-    post(win, 'ui:adopt-tab', { conv });
-    termchat.send(conv.id, { text: s.prompt, images: [] });
-    return conv;
-  },
+  launch: (s) => launchSchedTab(s),
   finished: (s, conv) => {
     const msg = [...(conv?.messages || [])].reverse().find((m) => m.role === 'assistant');
     const text = (msg?.blocks || []).filter((b) => b.type === 'text').map((b) => b.text).join(' ').replace(/\s+/g, ' ').trim();
@@ -929,6 +966,13 @@ const schedules = createSchedules({
   },
 });
 const cleanSchedules = (list) => (Array.isArray(list) ? list.slice(0, 100).map((x) => cleanSchedule(x, (config.presets || []).map((p) => p.id))) : []);
+// Tarea en la nube (rutina de claude.ai, funciona con el PC apagado): la crea el /schedule de Claude Code en una pestaña
+ipcMain.handle('sched:cloud', (_e, o) => {
+  const prompt = String(o?.prompt || '').trim();
+  if (!prompt.startsWith('/schedule')) return null;
+  const presetId = (config.presets || []).some((p) => p.id === o?.presetId) ? o.presetId : null;
+  return launchSchedTab({ presetId, name: String(o?.name || 'Rutina en la nube').slice(0, 80), prompt: prompt.slice(0, 20000) })?.id || null;
+});
 ipcMain.handle('sched:run', (_e, id) => {
   const s = config.schedules?.find((x) => x.id === id);
   if (!s?.prompt?.trim()) return null;
@@ -944,6 +988,8 @@ const READY_FILE = path.join(DATA_DIR, 'ready.json');   // lo escribe cada arran
 const UPDATE_FILE = path.join(DATA_DIR, 'update.json'); // { prev }: commit anterior, lo deja tools/apply.cjs
 const NOTE_FILE = path.join(DATA_DIR, 'update-note.json');
 let restoreData = process.argv.includes('--restore') ? readJson(RESTORE_FILE, null) : null;
+// Lo que quedó de pestañas de incógnito que no llegaron a cerrarse (salvo las que se reabren ahora)
+incognito.leftovers(new Set((restoreData?.tabs || []).filter((t) => t.conv?.incognito).flatMap((t) => [t.conv.id, t.conv.sessionId, ...(t.conv.incogSids || [])])));
 let idleWait = null;
 
 function restartApp() {
@@ -1220,9 +1266,9 @@ ipcMain.handle('tab:ext-off', async (_e, id) => {
   return extOff(findPreset(conv.preset?.id), conv.ext);
 });
 // Menú + del chat: archivos para mencionarlos con @ y una captura de pantalla (el recorte del asistente)
-ipcMain.handle('dialog:paths', async (e, cwd) => {
+ipcMain.handle('dialog:paths', async (e, cwd, title) => {
   const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
-    title: 'Añadir archivos a la conversación', defaultPath: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
+    title: typeof title === 'string' && title ? title.slice(0, 80) : 'Añadir archivos a la conversación', defaultPath: cwd && fs.existsSync(cwd) ? cwd : os.homedir(),
     properties: ['openFile', 'multiSelections'],
   });
   return r.canceled ? [] : r.filePaths;
@@ -1263,16 +1309,47 @@ ipcMain.handle('ext:mcp-add', async (_e, name, json) => {
   try { cfg = JSON.parse(json); } catch { return { ok: false, error: 'El JSON no es válido.' }; }
   if (!cfg || typeof cfg !== 'object' || (!cfg.command && !cfg.url)) return { ok: false, error: 'Falta "command" (stdio) o "url" (http/sse).' };
   if (cfg.url && !cfg.type) cfg.type = 'http';
+  return addUserMcp(name, cfg);
+});
+// claude mcp … sin bloquear el proceso principal (tarda 1-2 s)
+const claudeMcp = (args) => new Promise((resolve, reject) => {
+  const p = execFile(terminalClaude(config.claudePath, __dirname), ['mcp', ...args], { env: buildEnv(), encoding: 'utf8', windowsHide: true, timeout: 20000 },
+    (err, out, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(out)));
+  p.stdin?.end();
+});
+async function addUserMcp(name, cfg) {
   try {
-    execFileSync(terminalClaude(config.claudePath, __dirname), ['mcp', 'add-json', name, JSON.stringify(cfg), '-s', 'user'], { env: buildEnv(), encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+    await claudeMcp(['add-json', name, JSON.stringify(cfg), '-s', 'user']);
   } catch (err) { return { ok: false, error: String(err.stderr || err.message).trim().split('\n')[0] }; }
   probes.get('')?.close(); // la sonda nueva ya lo ve
   return { ok: true, list: await listExtensions(true) };
+}
+// Extensiones de escritorio (.mcpb/.dxt): se extraen en <datos>/extensiones y se registran como MCP de usuario
+const MCPB_DIR = path.join(DATA_DIR, 'extensiones');
+ipcMain.handle('ext:mcpb-read', async (_e, file) => {
+  try { return { ok: true, info: await readMcpb(String(file)) }; } catch (err) { return { ok: false, error: err.message }; }
+});
+// Elegir el .mcpb o, para su user_config, archivos o carpetas
+ipcMain.handle('ext:mcpb-pick', async (e, kind, multi) => {
+  const props = kind === 'directory' ? ['openDirectory'] : ['openFile'];
+  if (multi) props.push('multiSelections');
+  const r = await dialog.showOpenDialog(hostOf(senderWin(e)), {
+    properties: props, defaultPath: os.homedir(),
+    title: kind === 'mcpb' ? 'Elegir una extensión (.mcpb)' : kind === 'directory' ? 'Elegir carpeta' : 'Elegir archivo',
+    ...(kind === 'mcpb' ? { filters: [{ name: 'Extensión de Claude', extensions: ['mcpb', 'dxt'] }] } : {}),
+  });
+  return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('ext:mcpb-install', async (_e, file, values) => {
+  let r;
+  try { r = await installMcpb(String(file), MCPB_DIR, values && typeof values === 'object' ? values : {}); } catch (err) { return { ok: false, error: err.message }; }
+  return addUserMcp(r.name, r.config);
 });
 ipcMain.handle('ext:mcp-remove', async (_e, name) => {
   try {
-    execFileSync(terminalClaude(config.claudePath, __dirname), ['mcp', 'remove', String(name), '-s', 'user'], { env: buildEnv(), encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+    await claudeMcp(['remove', String(name), '-s', 'user']);
   } catch (err) { return { ok: false, error: String(err.stderr || err.message).trim().split('\n')[0] }; }
+  try { removeMcpbDir(MCPB_DIR, String(name)); } catch {} // si venía de un .mcpb
   probes.get('')?.close();
   return { ok: true, list: await listExtensions(true) };
 });
@@ -1441,6 +1518,8 @@ function presetWindow(from, preset) {
 const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
 const HISTORY_MAX = 400;
 const historyCache = new Map(); // archivo -> { mtime, size, item }
+const textSearch = createSearch({ log: (m) => logError('búsqueda')(m) });
+let historyFiles = []; // las de la última lista, para buscar en su texto
 
 async function readSlice(fh, pos, len) {
   const buf = Buffer.alloc(len);
@@ -1491,6 +1570,8 @@ ipcMain.handle('history:list', async () => {
     }));
   }));
   files.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  historyFiles = files.slice(0, HISTORY_MAX).map(({ file, st }) => ({ file, mtime: st.mtimeMs, size: st.size }));
+  textSearch.search('', historyFiles); // pone al día el índice del texto mientras se mira la lista
   const items = await Promise.all(files.slice(0, HISTORY_MAX).map(async ({ file, st }) => {
     const hit = historyCache.get(file);
     if (hit && hit.mtime === st.mtimeMs && hit.size === st.size) return hit.item;
@@ -1501,7 +1582,45 @@ ipcMain.handle('history:list', async () => {
   }));
   // Las que ya están abiertas en alguna pestaña
   const open = new Map(terminals.list().map((c) => [c.sessionId || c.id, c.id]));
-  return items.filter(Boolean).map((it) => ({ ...it, openIn: open.get(it.id) || null }));
+  return items.filter((it) => it && !incognito.has(it.id)).map((it) => ({ ...it, openIn: open.get(it.id) || null }));
+});
+
+// Buscar en el texto de las conversaciones: [{ id, snippet }]
+ipcMain.handle('history:search', async (_e, query) => {
+  const { hits } = await textSearch.search(String(query || '').slice(0, 200), historyFiles);
+  return hits.map((h) => ({ id: path.basename(h.file, '.jsonl'), snippet: h.snippet })).filter((h) => !incognito.has(h.id));
+});
+
+// Página del proyecto: el CLAUDE.md de la carpeta del preset (Claude Code lo carga en cada conversación)
+const projectMd = (id) => { const p = findPreset(id); return p?.cwd && fs.existsSync(p.cwd) ? path.join(p.cwd, 'CLAUDE.md') : null; };
+// Carpeta de su memoria automática en ~/.claude/projects, como la nombra Claude Code: la raíz del repositorio
+// (la del principal si es un worktree) o, sin git, la propia carpeta
+function projectMemDirs(cwd) {
+  const slug = (d) => d.replace(/[^a-zA-Z0-9]/g, '-');
+  for (let d = cwd; d; d = path.dirname(d) === d ? null : path.dirname(d)) {
+    const git = path.join(d, '.git');
+    let st;
+    try { st = fs.statSync(git); } catch { continue; }
+    let root = d;
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(git, 'utf8'));
+      const main = m && /^(.*)[\\/]\.git[\\/]worktrees[\\/]/.exec(path.resolve(d, m[1]));
+      if (main) root = main[1];
+    }
+    return [...new Set([slug(root), slug(cwd)])];
+  }
+  return [slug(cwd)];
+}
+ipcMain.handle('project:md', async (_e, id) => {
+  const file = projectMd(id);
+  if (!file) return null;
+  const memDirs = projectMemDirs(findPreset(id).cwd);
+  try { return { file, memDirs, text: await fs.promises.readFile(file, 'utf8'), exists: true }; } catch { return { file, memDirs, text: '', exists: false }; }
+});
+ipcMain.handle('project:md-write', async (_e, id, text) => {
+  const file = projectMd(id);
+  if (!file || typeof text !== 'string' || text.length > 1024 * 1024) return false;
+  try { await fs.promises.writeFile(file, text, 'utf8'); return true; } catch { return false; }
 });
 
 // Barra lateral › Eliminar: la transcripción va a la papelera del sistema (se puede recuperar)
@@ -1707,9 +1826,49 @@ ipcMain.handle('pty:start', (_e, id, size) => terminals.start(id, size));
 ipcMain.on('pty:write', (_e, id, data) => terminals.write(id, data));
 ipcMain.on('pty:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
 ipcMain.handle('tab:close', (_e, id) => {
+  const conv = terminals.get(id);
   owner.delete(id);
   termchat.detach(id);
   terminals.close(id); // también todo lo que lanzó la pestaña (shells, servidores…)
+  // Incógnito: se borra cuando el proceso ya ha salido (y otra vez más tarde, por si algo seguía escribiendo)
+  if (conv?.incognito) {
+    const sids = [conv.id, conv.sessionId, ...(conv.incogSids || [])].filter(Boolean);
+    for (const ms of [2500, 15000]) setTimeout(() => incognito.purge(sids), ms);
+  }
+});
+// Control desde el móvil o estilo de respuesta de una pestaña: se vuelve a lanzar retomando la conversación
+ipcMain.handle('tab:set-launch', (_e, id, key, value) => {
+  const conv = convOf(id);
+  if (!conv || !['remote', 'outputStyle'].includes(key)) return null;
+  conv[key] = key === 'remote' ? !!value : String(value || '').slice(0, 100);
+  send('conv:update', { convId: id, conv });
+  if (conv.busy) pendingRelaunch.add(id);
+  else terminals.restart(id);
+  return conv[key];
+});
+// Estilos de respuesta: los de Claude Code y los propios (~/.claude/output-styles y .claude/output-styles de la carpeta)
+ipcMain.handle('styles:list', (_e, cwd) => {
+  const out = [
+    { id: '', name: 'Predeterminado', desc: 'El de Claude Code' },
+    { id: 'Concise', name: 'Conciso', desc: 'Respuestas breves y al grano' },
+    { id: 'Explanatory', name: 'Explicativo', desc: 'Explica sus decisiones mientras trabaja' },
+    { id: 'Learning', name: 'Aprendizaje', desc: 'Te deja partes para que las hagas tú' },
+    { id: 'Proactive', name: 'Proactivo', desc: 'Toma la iniciativa y se adelanta' },
+  ];
+  const dirs = [path.join(HOME, '.claude', 'output-styles'), cwd && path.join(String(cwd), '.claude', 'output-styles')].filter(Boolean);
+  for (const dir of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.md')); } catch { continue; }
+    for (const n of names) {
+      let head = '';
+      try { head = fs.readFileSync(path.join(dir, n), 'utf8').slice(0, 2000); } catch {}
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head)?.[1] || '';
+      const get = (k) => new RegExp(`^${k}:\\s*(.+)$`, 'm').exec(fm)?.[1].trim().replace(/^["']|["']$/g, '');
+      const name = get('name') || n.slice(0, -3);
+      if (!out.some((s) => s.id === name)) out.push({ id: name, name, desc: get('description') || '', custom: true });
+    }
+  }
+  return out;
 });
 
 // ---------- Presets ----------
@@ -1743,6 +1902,7 @@ function savePreset(preset) {
     plugins: preset.plugins !== false,
     ext: cleanExt(preset.ext),
     instructions: String(preset.instructions || ''),
+    knowledge: (preset.knowledge || []).map(String).filter(Boolean).slice(0, 50), // archivos de conocimiento (página del proyecto)
     startupPrompt: String(preset.startupPrompt || ''),
   };
   const i = config.presets.findIndex((p) => p.id === clean.id);
@@ -1881,15 +2041,18 @@ ipcMain.handle('show-in-folder', (_e, p) => shell.showItemInFolder(p));
 // (sin preload ni Node, sandbox, sesión en memoria propia; solo URL data: o un servidor de este equipo,
 // como una vista previa en vivo); los demás enlaces, al navegador
 const LOCAL_URL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
+// El navegador integrado (browser.mjs) es la excepción: su propia sesión persistente y cualquier web
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (ev, prefs, params) => {
     delete prefs.preload;
     Object.assign(prefs, { sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webviewTag: false, spellcheck: false, plugins: true });
-    params.partition = 'vista-previa';
     const src = String(params.src || '');
+    if (params.partition === BROWSER_PARTITION) { if (!browser.isWebUrl(src)) ev.preventDefault(); return; }
+    params.partition = 'vista-previa';
     if (!src.startsWith('data:text/html') && !LOCAL_URL.test(src)) ev.preventDefault();
   });
   wc.on('did-attach-webview', (_ev, guest) => {
+    if (guest.session === session.fromPartition(BROWSER_PARTITION)) { browser.guestCreated(guest); return; }
     const outside = (url) => { if (/^https?:/.test(url)) shell.openExternal(url); };
     guest.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
     guest.on('will-navigate', (ev, url) => { if (!url.startsWith('data:') && !LOCAL_URL.test(url)) { ev.preventDefault(); outside(url); } });
@@ -1897,10 +2060,19 @@ app.on('web-contents-created', (_e, wc) => {
 });
 // Claude abre él mismo una página local en el panel de su pestaña (p. ej., la vista previa en vivo que acaba
 // de arrancar), sin que haya que pulsar el enlace. Espera a que el servidor conteste.
+const browser = createBrowser({ send, log: logError('navegador') });
+ipcMain.on('browser:attach', (_e, convId, wcId) => browser.attach(String(convId), wcId));
+app.whenReady().then(() => {
+  // Sin cámara, micrófono, ubicación ni notificaciones para las webs del navegador integrado
+  const ses = session.fromPartition(BROWSER_PARTITION);
+  const ALLOW = new Set(['clipboard-sanitized-write', 'fullscreen', 'pointerLock']);
+  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOW.has(perm)));
+  ses.setPermissionCheckHandler((_wc, perm) => ALLOW.has(perm));
+});
 const appMcp = createHttpMcp({
   name: 'claude-assistant',
-  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace.',
-  tools: [{
+  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace. Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer.',
+  tools: [...browser.tools, {
     name: 'vista_previa',
     description: 'Abre una página de este equipo (http://localhost:<puerto>/…) en el panel lateral de esta pestaña de Claude Assistant, junto al chat. Se ve en vivo: si la página se recarga sola, el usuario ve los cambios al momento. Espera unos segundos a que el servidor conteste.',
     shape: { url: z.string().describe('http://localhost:<puerto>/… o http://127.0.0.1:<puerto>/…') },

@@ -2,6 +2,7 @@
 // Fases: listen (escuchando, con transcripción en directo) → review (unos segundos para
 // corregir; si no tocas nada, se envía) → edit (corrigiendo) → work → answer.
 // Un clic en el bocadillo mientras escucha deja de escuchar y pasa a escribir (edit).
+// Modo conversación (#talk): la respuesta se lee en voz alta (speak) y luego vuelve a escuchar.
 const $ = (s) => document.querySelector(s);
 const wrap = $('#wrap'), textEl = $('#text'), answerEl = $('#answer'), bar = $('#bar');
 
@@ -10,6 +11,7 @@ const VOICE_LVL = 0.08;   // nivel a partir del cual se considera voz
 const VOICE_MS = 350;     // voz acumulada necesaria (un golpe o un clic no cuentan)
 const MAX_MS = 90000;     // como mucho, minuto y medio de grabación
 const REVIEW_S = 2.5;     // tiempo para corregir antes de enviarse solo
+const TALK_IDLE_MS = 8000; // en modo conversación, si no dices nada en este tiempo, se termina
 const JUNK = /^\W*(subtítulos (realizados|por)\b.*|gracias por ver.*|.*amara\.org.*|música)\W*$/i;
 
 $('#orb').innerHTML = `<svg viewBox="${SPARK_VIEWBOX}"><path d="${SPARK_PATH}"/></svg>`;
@@ -17,12 +19,18 @@ $('#orb').innerHTML = `<svg viewBox="${SPARK_VIEWBOX}"><path d="${SPARK_PATH}"/>
 let phase = 'idle';
 let rec = null;      // grabación en curso
 let withShot = true;
+let talk = false;     // modo conversación (Configuración › General o el botón del altavoz)
 
 function setPhase(p, label = '') {
   phase = p;
   document.body.className = p;
   $('#label').textContent = label;
+  $('#talk').hidden = p === 'idle' || p === 'error';
   assist.phase(p);
+}
+function paintTalk() {
+  $('#talk').classList.toggle('on', talk);
+  $('#talk').title = talk ? 'Conversación por voz: lee las respuestas en voz alta y vuelve a escucharte. Clic para quitarla.' : 'Conversación por voz desactivada. Clic para que lea las respuestas en voz alta.';
 }
 function show({ hint = '', send = false, open = false, shot = null, countdown = false } = {}) {
   $('#hint').textContent = hint;
@@ -38,8 +46,10 @@ function show({ hint = '', send = false, open = false, shot = null, countdown = 
 new ResizeObserver(() => assist.size(wrap.offsetHeight)).observe(wrap);
 
 // ---------- Escuchar ----------
-async function listen({ shot, follow }) {
+async function listen({ shot, follow, talk: on, again = false }) {
   stopAudio();
+  if (on !== undefined) talk = on;
+  paintTalk();
   textEl.textContent = '';
   textEl.contentEditable = 'false';
   textEl.dataset.ph = 'Habla cuando quieras…';
@@ -48,7 +58,7 @@ async function listen({ shot, follow }) {
   $('#shot').classList.remove('off');
   if (shot) $('#shot img').src = shot;
   setPhase('listen', `${shot ? '¿Qué quieres del recorte?' : 'Te escucho'}${follow ? ' · sigue la conversación' : ''}`);
-  show({ hint: 'Clic para escribir · Esc cancela', send: true, shot: !!shot });
+  show({ hint: again ? 'Habla para seguir · Esc termina' : 'Clic para escribir · Esc cancela', send: true, shot: !!shot });
   assist.prepare().catch(() => {});
 
   let stream;
@@ -62,7 +72,8 @@ async function listen({ shot, follow }) {
   const proc = ctx.createScriptProcessor(1024, 1, 1);
   src.connect(proc);
   proc.connect(ctx.destination);
-  const r = rec = { stream, ctx, chunks: [], len: 0, voiced: 0, lastVoice: 0, start: performance.now(), partialLen: 0, busy: false };
+  if (phase !== 'listen') { stream.getTracks().forEach((t) => t.stop()); return; } // se canceló mientras se abría el micrófono
+  const r = rec = { stream, ctx, chunks: [], len: 0, voiced: 0, lastVoice: 0, start: performance.now(), partialLen: 0, busy: false, idleMs: again ? TALK_IDLE_MS : 0 };
   proc.onaudioprocess = (e) => {
     if (rec !== r) return;
     const d = new Float32Array(e.inputBuffer.getChannelData(0));
@@ -75,6 +86,7 @@ async function listen({ shot, follow }) {
     const now = performance.now();
     if (lvl > VOICE_LVL) { r.voiced += (d.length / 16); r.lastVoice = now; }
     if ((r.voiced > VOICE_MS && now - r.lastVoice > SILENCE_MS) || now - r.start > MAX_MS) finishListening();
+    else if (r.idleMs && !r.voiced && now - r.start > r.idleMs) close(); // en la conversación, callarse la termina
     else if (!r.busy && r.voiced > VOICE_MS && r.len - r.partialLen > 12000) partial(r);
   };
 }
@@ -148,7 +160,11 @@ function edit() {
 }
 textEl.addEventListener('mousedown', () => { if (phase === 'review') setTimeout(edit); });
 // Si no puedes hablar: clic en el bocadillo (fuera de sus botones) y escribes
-$('#bubble').addEventListener('mousedown', (e) => { if (phase === 'listen' && !e.target.closest('button')) setTimeout(edit); });
+$('#bubble').addEventListener('mousedown', (e) => {
+  if (e.target.closest('button, a')) return;
+  if (phase === 'listen') setTimeout(edit);
+  else if (phase === 'speak') interrupt(); // cortarle y hablar tú
+});
 textEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
@@ -167,6 +183,12 @@ async function send() {
 }
 
 $('#send').onclick = send;
+$('#talk').onclick = () => {
+  talk = !talk;
+  paintTalk();
+  assist.talk(talk);
+  if (!talk && phase === 'speak') { assist.quiet(); setPhase('answer', 'Claude'); show({ open: true }); }
+};
 $('#x').onclick = () => close();
 $('#open').onclick = () => assist.open();
 $('#shot').onclick = () => {
@@ -205,6 +227,7 @@ assist.on((type, data) => {
   else if (type === 'stop') finishListening();
   else if (type === 'send') send();
   else if (type === 'cancel') close();
+  else if (type === 'interrupt') interrupt();
   else if (type === 'progress' && phase === 'work') $('#label').textContent = data.tool ? toolLabel(data.tool) : 'Trabajando…';
   else if (type === 'prompt') {
     $('#label').textContent = data.kind === 'permission' ? 'Claude necesita tu permiso' : 'Claude tiene una pregunta para ti';
@@ -215,8 +238,38 @@ assist.on((type, data) => {
     answerEl.hidden = false;
     answerEl.scrollTop = 0;
     show({ open: true });
+    if (talk) speakAnswer(data.text || '');
   }
 });
+
+// ---------- Conversación por voz ----------
+// Lo que se lee: el texto de la respuesta sin el código, las tablas ni los enlaces largos
+function plain(md) {
+  const div = document.createElement('div');
+  div.innerHTML = DOMPurify.sanitize(marked.parse(md));
+  div.querySelectorAll('pre').forEach((e) => e.replaceWith(' (el código está en el bocadillo). '));
+  div.querySelectorAll('table').forEach((e) => e.replaceWith(' (la tabla está en el bocadillo). '));
+  div.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, blockquote').forEach((e) => e.append(/[.:;!?]\s*$/.test(e.textContent) ? '\n' : '.\n'));
+  return div.textContent
+    .replace(/https?:\/\/\S+/g, 'el enlace')
+    .replace(/\p{Extended_Pictographic}️?/gu, '')
+    .replace(/[ \t]+([.\n])/g, '$1').replace(/\n{2,}/g, '\n').trim();
+}
+async function speakAnswer(text) {
+  const said = plain(text);
+  if (!said) return;
+  setPhase('speak', 'Claude · hablando');
+  show({ hint: 'Clic o el atajo para cortarle · Esc termina', open: true });
+  const r = await assist.speak(said);
+  if (phase !== 'speak') return;
+  if (r?.error) { setPhase('answer', 'Claude'); show({ hint: r.error, open: true }); return; }
+  listen({ shot: null, follow: true, again: true });
+}
+function interrupt() {
+  if (phase !== 'speak') return;
+  assist.quiet();
+  listen({ shot: null, follow: true, again: true });
+}
 answerEl.addEventListener('click', (e) => {
   const a = e.target.closest('a');
   if (a) { e.preventDefault(); window.open(a.href); }

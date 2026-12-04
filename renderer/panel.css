@@ -48,6 +48,8 @@
 /* Cabecera: ruta, estado, Vista / Código / Cambios y acciones */
 .artifact-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 4px 14px; flex: none; border-bottom: 1px solid var(--border); background: var(--surface); }
 .art-crumb { display: flex; align-items: baseline; min-width: 0; flex: 0 1 auto; padding: 3px 6px; margin-left: -6px; border-radius: 6px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-align: left; }
+.art-vers { flex: none; margin: 0; }
+.art-vers[hidden] { display: none; }
 .art-crumb:hover { background: var(--raised); }
 .art-crumb-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); direction: rtl; } /* se recorta por el principio */
 .art-crumb-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 550; }
@@ -141,3 +143,14 @@
 #artifact .monaco-editor .margin, #artifact .monaco-editor-background { background: var(--code-bg); }
 #artifact .monaco-editor .sticky-widget { box-shadow: 0 1px 0 var(--border); }
 #artifact .monaco-diff-editor .diff-hidden-lines .center { font-family: var(--sans); }
+/* Navegador integrado (browser.mjs): barra de dirección y la web debajo */
+.is-web .pane-view { display: flex; flex-direction: column; overflow: hidden; }
+.web-bar { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); flex: none; }
+.web-bar .icon-btn.xs { width: 26px; height: 26px; font-size: 16px; line-height: 1; }
+.web-bar .icon-btn:disabled { opacity: .35; cursor: default; }
+.web-url { flex: 1; min-width: 0; height: 28px; margin-left: 4px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12.5px; outline: 0; }
+.web-url:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.web-view { position: relative; flex: 1; min-height: 0; background: #fff; }
+.web-view webview { position: absolute; inset: 0; }
+.pane-view.loading .web-bar { background-image: linear-gradient(90deg, transparent, var(--accent-soft), transparent); background-size: 200% 100%; animation: web-load 1.2s linear infinite; }
+@keyframes web-load { from { background-position: 100% 0; } to { background-position: -100% 0; } }

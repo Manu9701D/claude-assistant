@@ -153,7 +153,7 @@ export const unwrapPasted = (s) => String(s || '').replace(/<pasted_content(?: i
  * @param {(id, data) => void} o.write  teclear en la terminal de la pestaña
  * @param {(conv) => { max, compactAt } | null} [o.ctxLimits]  ventana de contexto y umbral de compactado
  */
-export function createTermChat({ emit, write, ctxLimits = () => null }) {
+export function createTermChat({ emit, write, ctxLimits = () => null, onSession = () => {} }) {
   const token = crypto.randomBytes(16).toString('hex');
   const tabs = new Map(); // id -> estado (ver attach)
   let port = 0;
@@ -239,12 +239,14 @@ export function createTermChat({ emit, write, ctxLimits = () => null }) {
     } catch { t.watcher = null; }
     // Tras /clear Claude Code sigue en otra sesión: es la que hay que retomar al reiniciar
     t.conv.sessionId = path.basename(file, '.jsonl');
+    onSession(t.conv, t.conv.sessionId);
     t.offset = 0;
     t.partial = '';
     // /clear: sesión nueva en la misma pestaña, el chat empieza de cero
     if (!first) {
       t.conv.messages = [];
       t.conv.tasks = [];
+      t.turnFiles = null;
       t.conv.context = null;
       t.reply = null;
       t.tools.clear();
@@ -465,8 +467,11 @@ export function createTermChat({ emit, write, ctxLimits = () => null }) {
               cacheRead += u.cache_read_input_tokens || 0; tokensOut += u.output_tokens || 0;
             }
             r.stats = { durationMs: rec.durationMs, input, cacheWrite, cacheRead, tokensOut };
+            // Tarjeta «Resultados» bajo la respuesta: lo que se creó o cambió en este turno
+            if (t.turnFiles?.size) r.files = [...t.turnFiles.values()].slice(0, 30);
             r.done = true;
           }
+          t.turnFiles = null;
           settleAll(t);
           return true;
         }
@@ -590,6 +595,7 @@ export function createTermChat({ emit, write, ctxLimits = () => null }) {
       m.mtime = mtime;
       if (!isDocument(f)) continue;
       addFile(t, { path: f, at: mtime, live, doc: true }); // live: se acaba de cambiar (se abre solo)
+      turnFile(t, f, {});
     }
   }
 
@@ -613,6 +619,16 @@ export function createTermChat({ emit, write, ctxLimits = () => null }) {
     const doc = PREVIEW_EXT.has(extOf(f)) && isDocument(f);
     // Un documento lo abre trackFiles con su «live» si ha cambiado de verdad: aquí no se adelanta
     addFile(t, { path: f, at, live: false, edit: true, doc, created });
+    turnFile(t, f, { edit: true, created });
+  }
+
+  // Archivos del turno en curso, para la tarjeta «Resultados» (los cierra turn_duration)
+  function turnFile(t, f, { edit = false, created = false }) {
+    t.turnFiles ||= new Map();
+    const k = fileKey(f);
+    const old = t.turnFiles.get(k);
+    t.turnFiles.delete(k);
+    t.turnFiles.set(k, { path: f, edit: !!(old?.edit || edit), created: !!(old?.created || created) });
   }
 
   // Versión de antes de la sesión de un archivo editado: { text }, { created } (no existía) o null (no se sabe)

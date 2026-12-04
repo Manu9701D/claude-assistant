@@ -2,12 +2,14 @@
 // chispa de Claude arriba a la izquierda con un bocadillo que va transcribiendo lo que dices y,
 // al callarte, lo envía a una pestaña «de voz» que trabaja en segundo plano. La respuesta aparece
 // en el mismo bocadillo. Interfaz: renderer/overlay.*
+// Modo conversación: lee la respuesta en voz alta (tts.mjs) y vuelve a escuchar, hasta que te callas o pulsas Esc.
 // Otro atajo, para pedir cosas de la pantalla, deja antes recortar una zona (como Win+Mayús+S)
 // y la adjunta a lo que pidas. Interfaz: renderer/snip.*
 import { app, BrowserWindow, desktopCapturer, screen, globalShortcut, ipcMain, shell, systemPreferences, nativeImage, Notification } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createTts } from './tts.mjs';
 
 const WIDTH = 460;          // ancho de la ventana flotante (incluye margen para la sombra)
 const REUSE_MS = 55 * 60e3; // tras 55 min sin usarla se empieza una conversación nueva (la caché dura 1 h)
@@ -68,10 +70,11 @@ function portalShot() {
 
 const notify = (body) => { try { new Notification({ title: 'Claude Assistant', body }).show(); } catch {} };
 
-export function createAssist({ dir, getConfig, getConv, createTab, send, adoptTab, openTab }) {
+export function createAssist({ dir, getConfig, setConfig, getConv, createTab, send, adoptTab, openTab, log }) {
+  const tts = createTts({ log });
   let ov = null;
   let ready = null;
-  let phase = 'idle';    // idle | listen | transcribe | review | edit | work | answer | error
+  let phase = 'idle';    // idle | listen | transcribe | review | edit | work | answer | speak | error
   let shot = null;       // recorte de pantalla para adjuntar a lo que pidas
   let sn = null;         // ventana del recorte
   let snReady = null;
@@ -246,7 +249,7 @@ export function createAssist({ dir, getConfig, getConv, createTab, send, adoptTa
   // Esc cancela mientras escuchas, revisas o corriges, aunque el foco esté en otra aplicación
   function syncEsc() {
     if (snip || WAYLAND) return; // durante el recorte, Esc es suyo
-    const want = ['listen', 'transcribe', 'review', 'edit'].includes(phase);
+    const want = ['listen', 'transcribe', 'review', 'edit', 'speak'].includes(phase);
     if (want === escOn) return;
     escOn = want;
     if (want) { try { globalShortcut.register('Escape', () => tell('cancel')); } catch { escOn = false; } }
@@ -261,9 +264,29 @@ export function createAssist({ dir, getConfig, getConv, createTab, send, adoptTa
   async function hotkey() {
     if (snip) return;
     if (phase === 'listen') return tell('stop');
+    if (phase === 'speak') return tell('interrupt'); // modo conversación: deja de hablar y te escucha
     if (phase === 'review' || phase === 'edit') return tell('send');
-    if (phase === 'transcribe') return;
-    listen(null);
+    if (phase === 'transcribe' || grabbing) return;
+    // Configuración › General: con la ventana que estás usando, para que Claude la vea
+    let win = null;
+    if (getConfig().voiceWindowShot) {
+      grabbing = true;
+      win = await captureActiveWindow().catch(() => null);
+      grabbing = false;
+    }
+    listen(win);
+  }
+
+  // La ventana de otra aplicación que está delante (desktopCapturer las da de la más cercana a la más
+  // lejana; las de la app no cuentan). Windows y macOS; en Linux no hay orden fiable
+  let grabbing = false;
+  async function captureActiveWindow() {
+    if (process.platform === 'linux') return null;
+    if (IS_MAC && systemPreferences.getMediaAccessStatus('screen') !== 'granted') return null;
+    const own = new Set(BrowserWindow.getAllWindows().map((w) => w.getMediaSourceId()));
+    const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: MAX_EDGE, height: MAX_EDGE } });
+    const s = sources.find((x) => !own.has(x.id) && !x.thumbnail.isEmpty());
+    return s ? encode(s.thumbnail) : null;
   }
 
   async function listen(withShot) {
@@ -274,7 +297,7 @@ export function createAssist({ dir, getConfig, getConv, createTab, send, adoptTa
     shot = withShot;
     setPhase('listen');
     place();
-    tell('listen', { shot: shot?.thumb || null, follow: !!activeConv() });
+    tell('listen', { shot: shot?.thumb || null, follow: !!activeConv(), talk: !!getConfig().voiceTalk });
     // Windows puede quitarle el «siempre encima» (p. ej. si se creó al arrancar el equipo, antes
     // que el escritorio): se vuelve a poner en cada aparición
     ov.setAlwaysOnTop(false);
@@ -345,8 +368,11 @@ export function createAssist({ dir, getConfig, getConv, createTab, send, adoptTa
     setPhase('work');
     return true;
   });
-  ipcMain.on('assist:open', () => { if (convId) openTab(convId); hide(ov); setPhase('idle'); });
-  ipcMain.on('assist:close', () => { hide(ov); shot = null; setPhase('idle'); });
+  ipcMain.on('assist:open', () => { tts.stop(); if (convId) openTab(convId); hide(ov); setPhase('idle'); });
+  ipcMain.on('assist:close', () => { tts.stop(); hide(ov); shot = null; setPhase('idle'); });
+  ipcMain.handle('assist:speak', (_e, text) => tts.speak(text));
+  ipcMain.on('assist:quiet', () => tts.stop());
+  ipcMain.on('assist:talk', (_e, on) => setConfig({ voiceTalk: !!on }));
 
   return { hotkey, snipHotkey, snipFor: () => new Promise((resolve) => snipHotkey(resolve)), onEvent, owns, preload: () => { overlay(); snipper(); } };
 }

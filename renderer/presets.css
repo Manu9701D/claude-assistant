@@ -16,6 +16,12 @@
 .picker-title { font-family: var(--serif); font-weight: 400; font-size: 36px; letter-spacing: -0.02em; color: var(--text-2); margin: 12px 0 6px; text-align: center; }
 .picker-sub { color: var(--muted); font-size: 13px; margin: 0 0 28px; }
 .picker-sub kbd { font-size: 11px; }
+/* De incógnito: se borra al cerrar la pestaña */
+.picker-incog { display: inline-flex; align-items: center; gap: 7px; margin: -16px 0 24px; padding: 5px 12px 5px 9px; border-radius: 999px; font-size: 12.5px; color: var(--muted); cursor: pointer; border: 1px solid transparent; transition: background .12s, color .12s, border-color .12s; }
+.picker-incog:hover { background: var(--raised); color: var(--text-2); }
+.picker-incog input { margin: 0; accent-color: var(--accent); }
+.picker-incog .pi-d { opacity: .8; }
+#picker.incog .picker-incog { color: var(--text); border-color: var(--border-strong); background: var(--raised); }
 body.has-bg .picker-sub { color: var(--text-2); } /* sobre una imagen de fondo, el gris tenue no se lee */
 /* auto-fit + centrado: con pocos presets (primer arranque) las tarjetas quedan en medio, bajo el título */
 #preset-grid { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 210px)); justify-content: center; gap: 14px; }
@@ -144,6 +150,19 @@ body.has-bg .picker-sub { color: var(--text-2); } /* sobre una imagen de fondo, 
 .ext-add[open] { padding-bottom: 14px; }
 .ext-add textarea { font-family: var(--mono); font-size: 12px; }
 .ext-add-foot { align-items: center; justify-content: space-between; }
+.mcpb-drop { border: 1px dashed var(--border-strong); border-radius: 10px; padding: 14px; text-align: center; font-size: 13px; color: var(--text-2); transition: background .15s, border-color .15s; }
+.mcpb-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.mcpb-drop .field-help { display: block; margin-top: 6px; }
+.mcpb-drop .link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+#mcpb-form { margin-top: 14px; }
+.mcpb-head { margin-bottom: 12px; font-size: 13.5px; }
+.mcpb-head p { margin: 4px 0 0; }
+.mcpb-ver { color: var(--text-3); font-size: 12px; }
+.mcpb-path { display: flex; gap: 8px; align-items: flex-start; }
+.mcpb-path textarea, .mcpb-path input { flex: 1; min-width: 0; }
+.mcpb-path textarea { resize: vertical; }
+.mcpb-path .btn.sm { margin-top: 0; flex: none; height: 36px; }
+.req { color: var(--err); }
 /* Conectores y herramientas: grupos plegables con buscador (Configuración › Conectores y editor de presets) */
 .tl-head { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; }
 .tl-head .btn.sm { margin-top: 0; flex: none; }

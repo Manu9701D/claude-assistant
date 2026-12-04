@@ -75,6 +75,8 @@ const I = {
   slash: '<svg viewBox="0 0 20 20"><path d="m12.5 3.5-5 13"/></svg>',
   at: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M13 10v1.2a2.3 2.3 0 0 0 4.5 0V10a7.5 7.5 0 1 0-3 6"/></svg>',
   compress: '<svg viewBox="0 0 20 20"><path d="M7 3v4H3M13 3v4h4M7 17v-4H3M13 17v-4h4"/></svg>',
+  phone: '<svg viewBox="0 0 20 20"><rect x="6" y="2.5" width="8" height="15" rx="1.8"/><path d="M9 14.8h2"/></svg>',
+  incognito: '<svg viewBox="0 0 20 20"><path d="M2.5 9.5h15M5 9.5l1.6-5.2c.1-.4.6-.6 1-.4l1.4.6h0l1.4-.6c.4-.2.9 0 1 .4L15 9.5"/><circle cx="6.5" cy="13.5" r="2.3"/><circle cx="13.5" cy="13.5" r="2.3"/><path d="M8.8 13.2c.8-.5 1.6-.5 2.4 0"/></svg>',
 };
 
 // Chispa de Claude: rayos afilados de longitudes irregulares
@@ -276,7 +278,7 @@ const artStrip = artEl.querySelector('.art-tabs');
 const artHead = artEl.querySelector('.artifact-head');
 const artQuick = artEl.querySelector('.art-quick');
 const artEmpty = artEl.querySelector('.art-empty');
-const ART = { html: ['Página', 'html', 'html'], svg: ['SVG', 'svg', 'xml'], mermaid: ['Diagrama', 'mmd', 'plaintext'], markdown: ['Documento', 'md', 'markdown'], conv: ['Conversación', 'md', 'markdown'], url: ['Página local'] };
+const ART = { html: ['Página', 'html', 'html'], svg: ['SVG', 'svg', 'xml'], mermaid: ['Diagrama', 'mmd', 'plaintext'], markdown: ['Documento', 'md', 'markdown'], conv: ['Conversación', 'md', 'markdown'], url: ['Página local'], web: ['Navegador'] };
 // Los enlaces del chat a un servidor de este equipo (vista previa en vivo, servidor de desarrollo) se abren en el panel
 const LOCAL_URL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
 // Lo que se ve como página (docview.mjs lo convierte o lo sirve tal cual) y lo que no es texto
@@ -318,7 +320,7 @@ function fileItem(file, tab, line) {
 // Qué pestañas tiene (Vista, Código, Cambios)
 const changedIn = (it) => state.convs.get(it.convId)?.files?.find((f) => sameFile(f.path, it.path));
 function tabsOf(it) {
-  if (it.kind === 'url') return ['view'];
+  if (it.kind === 'url' || it.kind === 'web') return ['view'];
   if (it.kind !== 'file') return ['view', 'code'];
   const out = [];
   if (VIEW_EXT.test(it.path)) out.push('view');
@@ -408,9 +410,95 @@ api.onArtUrl(({ convId, url }) => {
 function openArtifactFrom(box) {
   const kind = box.dataset.kind;
   const text = box.querySelector('code').textContent;
-  const title = kind === 'html' ? (/<title>([^<]{1,80})<\/title>/i.exec(text)?.[1].trim() || ART.html[0])
-    : kind === 'markdown' ? (/^#{1,3}\s+(.{1,80})$/m.exec(text)?.[1] || ART.markdown[0]) : ART[kind][0];
-  openItem(state.activeId, { kind, text, dkey: box.dataset.preview, title, key: `${kind}:${hashText(text)}`, tab: 'view' });
+  const fam = artFamily(kind, text);
+  const it = openItem(state.activeId, { kind, text, dkey: box.dataset.preview, title: artTitle(kind, text), key: `a:${fam}`, fam, tab: 'view' });
+  if (it.text !== text) showArtVersion(it, text); // ya estaba abierto con otra versión
+  else { it.versions = artVersions(it.convId, fam); renderHead(); }
+}
+
+// ----- Versiones de los artefactos del chat (como «‹ 1/3 ›» en claude.ai) -----
+// Qué bloques de código son artefactos: el mismo criterio al pintarlos (marked) y al buscar sus versiones.
+// HTML, solo páginas que se sostienen solas (documento completo o con su <style>/<script>): un fragmento recortado
+// de una web (clases de un CSS que no viene, iconos con «…») saldría sin estilos y con huecos
+function artKindOf(lang, text) {
+  const language = (lang || '').trim().split(/\s/)[0].toLowerCase();
+  if (language === 'mermaid') return 'mermaid';
+  if (language === 'svg' || (['xml', 'html', ''].includes(language) && /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text))) return 'svg';
+  if (language === 'html' && /<(html|body|!doctype|head|script|style)\b/i.test(text)) return 'html';
+  if (['markdown', 'md'].includes(language) && text.split('\n').length > 6) return 'markdown';
+  return null;
+}
+const artTitle = (kind, text) => (kind === 'html' ? /<title>([^<]{1,80})<\/title>/i.exec(text)?.[1].trim() || ART.html[0]
+  : kind === 'markdown' ? /^#{1,3}\s+(.{1,80})$/m.exec(text)?.[1] || ART.markdown[0] : ART[kind][0]);
+// Lo que hace que dos bloques sean versiones de lo mismo: el título de la página o del documento, el tipo de
+// diagrama, el tamaño del SVG (sin nada de eso, todos los de su clase en la conversación)
+function artFamily(kind, text) {
+  const id = kind === 'html' || kind === 'markdown' ? artTitle(kind, text)
+    : kind === 'mermaid' ? (text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('%%') && l !== '---') || '').split(/[\s;]/)[0]
+    : /viewBox="([^"]*)"/.exec(text)?.[1].trim() || '';
+  return `${kind}:${id.toLowerCase()}`;
+}
+// Los bloques de esa familia en las respuestas de la conversación, en orden y sin repetidos seguidos
+function artVersions(convId, fam) {
+  const c = state.convs.get(convId);
+  const out = [];
+  for (const m of c?.messages || []) {
+    if (m.role === 'user') continue;
+    for (const b of m.blocks || []) {
+      if (b.type !== 'text' || !b.text?.includes('```')) continue;
+      marked.walkTokens(marked.lexer(b.text), (t) => {
+        if (t.type !== 'code') return;
+        const kind = artKindOf(t.lang, t.text);
+        if (kind && artFamily(kind, t.text) === fam && out[out.length - 1] !== t.text) out.push(t.text);
+      });
+    }
+  }
+  return out;
+}
+// Un dibujo para el panel aunque su bloque no esté en pantalla (drawDiagrams solo dibuja los que se ven)
+function diagramKey(kind, text) {
+  const key = kind === 'mermaid' ? `m${hashText(text)}${darkMq.matches ? 'd' : 'l'}` : `s${hashText(text)}`;
+  if (!diagrams.has(key)) diagrams.set(key, kind === 'svg' ? { img: svgImg(text) } : { src: text });
+  const d = diagrams.get(key);
+  if (d.src && !d.drawing) {
+    d.drawing = loadMermaid().then(async (mermaid) => {
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: key.endsWith('d') ? 'dark' : 'default', fontFamily: 'system-ui, sans-serif', flowchart: { htmlLabels: false } });
+      try { d.img = svgImg((await mermaid.render(`mmd-${++diagramSeq}`, d.src)).svg); } catch (err) {
+        d.error = String(err?.message || err).split('\n')[0].slice(0, 160);
+        document.getElementById(`dmmd-${diagramSeq}`)?.remove();
+      }
+      delete d.src;
+    }).catch((err) => { d.error = err.message; delete d.src; }).finally(() => {
+      for (const p of panels.values()) for (const x of p.items) if (x.dkey === key && x.panes?.view) fillPane(x, 'view', x.panes.view);
+    });
+  }
+  return key;
+}
+// Pasa la pestaña del panel a otra versión: se rehacen su vista y su código
+function showArtVersion(it, text) {
+  it.text = text;
+  it.title = artTitle(it.kind, text);
+  if (it.kind === 'mermaid' || it.kind === 'svg') it.dkey = diagramKey(it.kind, text);
+  for (const k of ['codeEd', 'codeModel']) { try { it[k]?.dispose(); } catch {} it[k] = null; }
+  it.body?.remove();
+  it.body = null;
+  it.versions = artVersions(it.convId, it.fam);
+  if (it === artifact) { renderBody(it); renderArtTabs(); renderHead(); }
+}
+// Al llegar una versión nueva de lo que se está mirando, se pasa a ella (si se estaba en la última)
+let artVerTimer = null;
+function refreshArtVersions(convId) {
+  if (!artifact?.fam || artifact.convId !== convId || artVerTimer) return;
+  artVerTimer = setTimeout(() => {
+    artVerTimer = null;
+    const it = artifact;
+    if (!it?.fam || it.convId !== convId || state.convs.get(convId)?.busy) return; // a medio escribir, no
+    const prev = it.versions || [];
+    const now = artVersions(convId, it.fam);
+    if (now.length === prev.length) return;
+    if (prev[prev.length - 1] === it.text && now[now.length - 1] !== it.text) showArtVersion(it, now[now.length - 1]);
+    else { it.versions = now; renderHead(); }
+  }, 700);
 }
 function openArtifactUrl(url, convId = state.activeId) {
   openItem(convId, { kind: 'url', text: url, title: new URL(url).host, key: `u:${new URL(url).origin}` });
@@ -487,7 +575,7 @@ function renderBody(it) {
   const tabs = tabsOf(it);
   if (!tabs.includes(it.tab)) it.tab = tabs[0];
   const tab = it.tab;
-  it.body.className = `artifact-body is-${tab === 'view' ? (it.kind === 'url' || it.kind === 'html' || it.kind === 'file' ? 'html' : it.kind === 'conv' ? 'markdown' : it.kind) : tab}`;
+  it.body.className = `artifact-body is-${tab === 'view' ? (it.kind === 'web' ? 'web' : it.kind === 'url' || it.kind === 'html' || it.kind === 'file' ? 'html' : it.kind === 'conv' ? 'markdown' : it.kind) : tab}`;
   if (!it.panes[tab]) {
     const pane = document.createElement('div');
     pane.className = `art-pane pane-${tab}`;
@@ -534,6 +622,8 @@ function fillPane(it, tab, pane) {
     });
     it.wv = wv;
     pane.replaceChildren(wv);
+  } else if (kind === 'web') {
+    mountBrowser(it, pane);
   } else if (kind === 'html') {
     const wv = document.createElement('webview');
     wv.setAttribute('partition', 'vista-previa');
@@ -548,6 +638,76 @@ function fillPane(it, tab, pane) {
       : d?.error ? `<div class="preview-error">No se ha podido dibujar: ${esc(d.error)}</div>` : loadingHtml('Dibujando…');
   }
 }
+// ----- Navegador integrado (browser.mjs): cualquier web, con su sesión propia; Claude lo maneja con navegador_* -----
+const webItem = (url) => ({ kind: 'web', text: url || 'about:blank', title: ART.web[0], key: 'web', tab: 'view' });
+function openBrowser(convId = state.activeId, url) {
+  const it = openItem(convId, webItem(url));
+  if (url && it.wv && it.text !== url) try { it.wv.loadURL(url).catch(() => {}); } catch {} // (aún sin cargar: ya lleva su src)
+  if (!it.body) renderBody(it); // con su pestaña del chat en segundo plano, el <webview> también hace falta
+  return it;
+}
+// Lo que se escribe en la barra: una dirección o, si no lo parece, una búsqueda
+function webTarget(s) {
+  s = s.trim();
+  if (/^(https?:\/\/|about:)/i.test(s)) return s;
+  if (/^[^\s]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(s) || /^localhost(:\d+)?(\/|$)/i.test(s)) return `${/^localhost/i.test(s) ? 'http' : 'https'}://${s}`;
+  return `https://duckduckgo.com/?q=${encodeURIComponent(s)}`;
+}
+function mountBrowser(it, pane) {
+  pane.innerHTML = `<form class="web-bar"><button type="button" class="icon-btn xs" data-web="back" title="Atrás">‹</button><button type="button" class="icon-btn xs" data-web="fwd" title="Adelante">›</button>`
+    + `<button type="button" class="icon-btn xs" data-web="reload" title="Recargar">↻</button><input class="web-url" spellcheck="false" autocomplete="off" placeholder="Escribe una dirección o lo que quieras buscar" aria-label="Dirección"></form><div class="web-view"></div>`;
+  const url = pane.querySelector('.web-url');
+  const wv = document.createElement('webview');
+  wv.setAttribute('partition', 'persist:navegador');
+  wv.setAttribute('allowpopups', ''); // las ventanas nuevas se abren en el mismo (browser.mjs)
+  wv.setAttribute('src', it.text || 'about:blank');
+  it.wv = wv;
+  const nav = () => {
+    const back = pane.querySelector('[data-web="back"]');
+    const fwd = pane.querySelector('[data-web="fwd"]');
+    try { back.disabled = !wv.canGoBack(); fwd.disabled = !wv.canGoForward(); } catch {}
+  };
+  const at = (u) => {
+    it.text = u;
+    if (document.activeElement !== url) url.value = u === 'about:blank' ? '' : u;
+    nav();
+  };
+  let attached = 0;
+  wv.addEventListener('dom-ready', () => {
+    const id = wv.getWebContentsId();
+    if (id !== attached) { attached = id; api.browserAttach(it.convId, id); }
+    nav();
+  });
+  wv.addEventListener('did-navigate', (e) => at(e.url));
+  wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) at(e.url); });
+  wv.addEventListener('page-title-updated', (e) => {
+    it.title = e.title || ART.web[0];
+    if (it.convId === shownConv) { renderArtTabs(); if (it === artifact) renderHead(); }
+  });
+  wv.addEventListener('did-start-loading', () => pane.classList.add('loading'));
+  wv.addEventListener('did-stop-loading', () => pane.classList.remove('loading'));
+  pane.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!url.value.trim()) return;
+    wv.loadURL(webTarget(url.value)).catch(() => {});
+    url.blur();
+  });
+  url.addEventListener('focus', () => url.select());
+  url.addEventListener('keydown', (e) => { if (e.key === 'Escape') { url.value = it.text === 'about:blank' ? '' : it.text; url.blur(); } });
+  pane.querySelector('.web-bar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-web]');
+    if (!b) return;
+    try {
+      if (b.dataset.web === 'back') wv.goBack();
+      else if (b.dataset.web === 'fwd') wv.goForward();
+      else wv.reload();
+    } catch {}
+  });
+  pane.querySelector('.web-view').append(wv);
+  if (!it.text || it.text === 'about:blank') setTimeout(() => { if (it === artifact) url.focus(); }, 50);
+  else url.value = it.text;
+}
+api.onBrowserOpen(({ convId, url }) => { if (state.convs.has(convId)) openBrowser(convId, url); });
 const noteHtml = (text, file) => `<div class="art-note"><p>${esc(text)}</p>${file ? `<button type="button" class="btn" data-art="window">Abrir con su aplicación</button>` : ''}</div>`;
 // La conversación en el panel: si se estaba al final, sigue al final mientras Claude escribe
 function renderConvPane(it, pane) {
@@ -839,7 +999,7 @@ function tabIcon(it) {
     const k = EXT_KIND.find(([re]) => re.test(ext))?.[1] || 'code';
     return `<span class="art-ext" data-k="${k}">${esc((ext || '·').slice(0, 4))}</span>`;
   }
-  return `<span class="art-ico">${it.kind === 'url' || it.kind === 'html' ? I.globe : it.kind === 'conv' ? I.chat : it.kind === 'markdown' ? I.file : I.panel}</span>`;
+  return `<span class="art-ico">${it.kind === 'url' || it.kind === 'html' || it.kind === 'web' ? I.globe : it.kind === 'conv' ? I.chat : it.kind === 'markdown' ? I.file : I.panel}</span>`;
 }
 function renderArtTabs() {
   const p = panels.get(shownConv);
@@ -879,8 +1039,13 @@ function renderHead() {
     crumb.title = `${it.path}\nPulsa para copiar la ruta`;
   } else {
     crumb.innerHTML = `<span class="art-crumb-name">${esc(it.title)}</span>`;
-    crumb.title = it.kind === 'url' ? it.text : it.title;
+    crumb.title = it.kind === 'url' || it.kind === 'web' ? it.text : it.title;
   }
+  const vers = artHead.querySelector('.art-vers');
+  const n = it.fam ? it.versions?.length || 0 : 0;
+  const k = n ? it.versions.lastIndexOf(it.text) : -1;
+  vers.hidden = n < 2 || k < 0;
+  if (!vers.hidden) vers.innerHTML = `<button type="button" class="icon-btn xs" data-art="ver" data-step="-1" title="Versión anterior"${k ? '' : ' disabled'}>‹</button><span>${k + 1}/${n}</span><button type="button" class="icon-btn xs" data-art="ver" data-step="1" title="Versión siguiente"${k < n - 1 ? '' : ' disabled'}>›</button>`;
   const tabs = tabsOf(it);
   const seg = artHead.querySelector('.artifact-tabs');
   seg.hidden = tabs.length < 2;
@@ -892,11 +1057,11 @@ function renderHead() {
   st.className = `art-status${s?.kind ? ` ${s.kind}` : ''}${it.dirty && !it.status ? ' dirty' : ''}`;
   st.innerHTML = s ? `<span>${esc(s.text)}</span>${it.conflict ? '<button type="button" data-art="revert">Recargar</button><button type="button" data-art="force">Sobrescribir</button>' : ''}` : '';
   const win = artHead.querySelector('[data-art="window"]');
-  win.hidden = it.kind !== 'html' && it.kind !== 'url' && !file;
-  win.title = it.kind === 'url' ? 'Abrir en el navegador' : file ? 'Abrir con su aplicación' : 'Abrir en una ventana';
-  artHead.querySelector('[data-art="save"]').hidden = it.kind === 'url' || file;
+  win.hidden = it.kind !== 'html' && it.kind !== 'url' && it.kind !== 'web' && !file;
+  win.title = it.kind === 'url' || it.kind === 'web' ? 'Abrir en el navegador' : file ? 'Abrir con su aplicación' : 'Abrir en una ventana';
+  artHead.querySelector('[data-art="save"]').hidden = it.kind === 'url' || it.kind === 'web' || file;
   artHead.querySelector('[data-art="folder"]').hidden = !file;
-  artHead.querySelector('[data-art="copy"]').title = it.kind === 'url' ? 'Copiar la dirección' : file ? 'Copiar la ruta' : 'Copiar';
+  artHead.querySelector('[data-art="copy"]').title = it.kind === 'url' || it.kind === 'web' ? 'Copiar la dirección' : file ? 'Copiar la ruta' : 'Copiar';
   artEl.querySelector('[data-art="wide"]').title = artEl.classList.contains('wide') ? 'Volver al chat' : 'Ampliar sobre el chat';
 }
 artEl.addEventListener('click', async (e) => {
@@ -915,8 +1080,14 @@ artEl.addEventListener('click', async (e) => {
     return;
   }
   if (!it) return;
+  if (a === 'ver') {
+    const k = it.versions?.lastIndexOf(it.text) ?? -1;
+    const next = it.versions?.[k + Number(btn.dataset.step)];
+    if (k >= 0 && next != null) showArtVersion(it, next);
+    return;
+  }
   if (a === 'view' || a === 'code' || a === 'diff') { if (it.tab !== a) { it.tab = a; renderBody(it); renderHead(); } }
-  else if (a === 'window') { if (it.kind === 'file') api.openPath(it.path); else if (it.kind === 'url') window.open(it.text); else api.previewHtml(it.text); } // window.open → navegador
+  else if (a === 'window') { if (it.kind === 'file') api.openPath(it.path); else if (it.kind === 'url' || it.kind === 'web') window.open(it.text); else api.previewHtml(it.text); } // window.open → navegador
   else if (a === 'folder') api.showInFolder(it.path);
   else if (a === 'copy') { navigator.clipboard.writeText(it.text); flashCopied(btn); }
   else if (a === 'revert') revertItem(it);
@@ -930,7 +1101,7 @@ artEl.addEventListener('click', async (e) => {
 artHead.querySelector('.art-crumb').addEventListener('click', (e) => {
   const it = artifact;
   if (!it) return;
-  navigator.clipboard.writeText(it.kind === 'file' ? it.path : it.kind === 'url' ? it.text : it.title);
+  navigator.clipboard.writeText(it.kind === 'file' ? it.path : it.kind === 'url' || it.kind === 'web' ? it.text : it.title);
   toast(it.kind === 'file' ? 'Ruta copiada' : 'Copiado');
   e.currentTarget.blur();
 });
@@ -1047,6 +1218,7 @@ function renderQuick() {
   const push = (r) => { const k = r.path ? fileKey(r.path) : r.kind; if (!seen.has(k)) { seen.add(k); rows.push(r); } };
   if (!q) {
     push({ kind: 'conv', sec: 'Esta conversación' });
+    push({ kind: 'web', sec: 'Esta conversación' });
     for (const f of session.filter((x) => !x.linked || x.at)) push({ ...f, sec: 'Esta conversación' });
     for (const f of session.filter((x) => x.linked && !x.at)) push({ ...f, sec: 'Vinculados' });
   } else {
@@ -1059,6 +1231,7 @@ function renderQuick() {
       if (m) found.push({ ...f, hits: m.hits, score: m.score + f.boost });
     }
     if (fuzzy(q, 'conversación')) found.push({ kind: 'conv', score: 1 });
+    found.push({ kind: 'web', q: artQuick.querySelector('input').value.trim(), score: /\.[a-z]{2,}|^https?:/i.test(q) ? 1e6 : -1e6 });
     found.sort((a, b) => b.score - a.score);
     for (const f of found.slice(0, 80)) push(f);
     if (repo?.loading && !repo.files.length) rows.push({ kind: 'wait' });
@@ -1076,6 +1249,7 @@ function renderQuick() {
       const n = c.messages?.length || 0;
       return `${head}<button type="button" class="aq-row${on}" data-i="${i}"><span class="art-ico">${I.chat}</span><span class="aq-name">Conversación</span><span class="aq-dir"><bdi>${esc(c.title || 'Esta pestaña')}</bdi></span><span class="aq-meta">${n} ${n === 1 ? 'mensaje' : 'mensajes'}</span></button>`;
     }
+    if (r.kind === 'web') return `${head}<button type="button" class="aq-row${on}" data-i="${i}"><span class="art-ico">${I.globe}</span><span class="aq-name">${r.q ? esc(r.q) : 'Navegador'}</span><span class="aq-dir"><bdi>${r.q ? (/^https?:|\.[a-z]{2,}/i.test(r.q) ? 'Abrir en el navegador' : 'Buscar en el navegador') : 'Cualquier web, junto al chat'}</bdi></span></button>`;
     if (r.kind === 'pick') return `${head}<button type="button" class="aq-row aq-pick${on}" data-i="${i}"><span class="art-ico">${I.folder}</span><span class="aq-name">Abrir un archivo del equipo…</span><span class="aq-dir"><bdi>Queda vinculado a esta conversación</bdi></span></button>`;
     const rel = r.rel || relOf(c.cwd, r.path);
     const name = baseName(rel);
@@ -1097,6 +1271,7 @@ function pickQuick(i) {
   if (!r || !c || r.kind === 'wait') return;
   artQuick.hidden = true;
   if (r.kind === 'conv') openConvArtifact(c.id);
+  else if (r.kind === 'web') openBrowser(c.id, r.q ? webTarget(r.q) : undefined);
   else if (r.kind === 'pick') { linkDocs(c); closeQuick(); }
   else openFile(r.path, { tab: r.edit && !r.created && !VIEW_EXT.test(r.path) && !NOT_TEXT.test(r.path) ? 'diff' : undefined }, c.id);
 }
@@ -1189,13 +1364,11 @@ marked.use({
   renderer: {
     code({ text, lang }) {
       const language = (lang || '').trim().split(/\s/)[0].toLowerCase();
-      if (language === 'mermaid') return previewBlock('mermaid', text, 'Diagrama');
-      if (language === 'svg' || (['xml', 'html', ''].includes(language) && /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text))) return previewBlock('svg', text, 'SVG');
-      // HTML y documentos largos: «Vista previa» / «Abrir» los lleva al panel lateral (como los artefactos de claude.ai).
-      // Solo páginas que se sostienen solas (documento completo o con su <style>/<script>): un fragmento recortado
-      // de una web (clases de un CSS que no viene, iconos con «…») saldría sin estilos y con huecos
-      const art = language === 'html' && /<(html|body|!doctype|head|script|style)\b/i.test(text) ? ['html', I.play, 'Vista previa']
-        : ['markdown', 'md'].includes(language) && text.split('\n').length > 6 ? ['markdown', I.panel, 'Abrir'] : null;
+      const kind = artKindOf(lang, text);
+      if (kind === 'mermaid') return previewBlock('mermaid', text, 'Diagrama');
+      if (kind === 'svg') return previewBlock('svg', text, 'SVG');
+      // HTML y documentos largos: «Vista previa» / «Abrir» los lleva al panel lateral (como los artefactos de claude.ai)
+      const art = kind === 'html' ? ['html', I.play, 'Vista previa'] : kind === 'markdown' ? ['markdown', I.panel, 'Abrir'] : null;
       if (art) {
         return codeBlock(text, language).replace('<div class="codeblock">', `<div class="codeblock" data-kind="${art[0]}">`).replace('<button class="code-copy" data-action="copy-code">',
           `<button class="code-copy" data-action="open-artifact" title="Abrir en el panel lateral">${art[1]}<span>${art[2]}</span></button><button class="code-copy" data-action="copy-code">`);
@@ -1263,8 +1436,10 @@ function renderTabs() {
     else if (c?.picker) icon = `<span class="tab-icon picker-icon">${I.plus}</span>`;
     else icon = `<span class="tab-icon">${sparkSvg()}</span>`;
     const title = tabTitle(id);
-    return `<div class="tab${active ? ' active' : ''}" data-id="${esc(id)}" draggable="true" title="${esc(title)}${c ? `\n${esc(c.cwd)}` : ''}">
-      ${icon}<span class="tab-title">${esc(title)}</span>
+    const marks = (c?.incognito ? `<span class="tab-mark" title="De incógnito: se borra al cerrarla">${I.incognito}</span>` : '')
+      + (c?.remote ? `<span class="tab-mark" title="Se puede controlar desde el móvil">${I.phone}</span>` : '');
+    return `<div class="tab${active ? ' active' : ''}${c?.incognito ? ' incog' : ''}" data-id="${esc(id)}" draggable="true" title="${esc(title)}${c?.cwd ? `\n${esc(c.cwd)}` : ''}">
+      ${icon}<span class="tab-title">${esc(title)}</span>${marks}
       <button class="tab-close" data-close title="Cerrar pestaña (${K('Ctrl+W')})">${I.x}</button></div>`;
   }).join('');
   const c = current();
@@ -1299,9 +1474,9 @@ function restoreDraft(id) {
 // Pestaña nueva = selector de presets (como el selector de perfiles de Chrome)
 let pickerSeq = 0;
 const isPicker = (id) => String(id).startsWith('picker-');
-function newTab() {
+function newTab(incognito = false) {
   const id = `picker-${++pickerSeq}`;
-  state.convs.set(id, { id, picker: true, title: 'Nueva pestaña', messages: [], prompts: [], queue: [], tasks: [] });
+  state.convs.set(id, { id, picker: true, incognito, title: incognito ? 'De incógnito' : 'Nueva pestaña', messages: [], prompts: [], queue: [], tasks: [] });
   const at = state.tabs.indexOf(state.activeId);
   state.tabs.splice(at < 0 ? state.tabs.length : at + 1, 0, id);
   activateTab(id);
@@ -1310,8 +1485,10 @@ function newTab() {
 // Abre una sesión real con un preset (o en blanco) en lugar de un selector o junto a la pestaña actual
 // resume: id de una conversación que retomar (historial), con su título
 // here: en esta ventana aunque el preset tenga otra cuenta
-async function openSession({ presetId = null, cwd, replace, resume, title, here } = {}) {
-  const conv = await api.createTab({ presetId, cwd, resume, title, here });
+// incognito: se borra al cerrarla (lo hereda del selector que sustituye)
+async function openSession({ presetId = null, cwd, replace, resume, title, here, incognito } = {}) {
+  incognito ??= !resume && !!state.convs.get(replace)?.incognito;
+  const conv = await api.createTab({ presetId, cwd, resume, title, here, incognito });
   const preset = state.config.presets?.find((p) => p.id === presetId);
   // Preset con otra cuenta: se ha abierto en una ventana de esa cuenta
   if (conv.elsewhere) {
@@ -1440,11 +1617,15 @@ tabsEl.addEventListener('contextmenu', (e) => {
   const id = tab.dataset.id;
   const idx = state.tabs.indexOf(id);
   const c = state.convs.get(id);
+  const url = c?.remote ? remoteUrl(id) : '';
   const items = [
     { value: 'rename', title: 'Renombrar pestaña' },
     ...(c?.picker ? [] : [{ value: 'dup', title: c?.preset ? `Otra pestaña de ${c.preset.name}` : 'Otra pestaña en la misma carpeta' }]),
+    ...(c?.preset && presets().some((p) => p.id === c.preset.id) ? [{ value: 'project', title: `Abrir el proyecto «${c.preset.name}»`, desc: 'Conversaciones, instrucciones, memoria y archivos' }] : []),
     ...(c?.messages?.length ? [{ value: 'export', title: 'Exportar a Markdown…' }] : []),
     ...(c?.picker ? [] : [{ value: 'split', title: 'Mover a la otra mitad', desc: 'Con la misma cuenta, a la mitad derecha de esta ventana; con otra, a una ventana al lado' }]),
+    ...(c?.terminal ? [{ value: 'remote', title: 'Controlar desde el móvil', selected: !!c.remote, desc: 'En la app de Claude del móvil (Code) o en claude.ai/code' }] : []),
+    ...(url ? [{ value: 'remote-url', title: 'Copiar el enlace de control remoto', desc: url.replace('https://', '') }] : []),
     { sep: true },
     { value: 'close', title: 'Cerrar pestaña', desc: K('Ctrl+W') },
   ];
@@ -1454,12 +1635,32 @@ tabsEl.addEventListener('contextmenu', (e) => {
     if (it.value === 'rename') startRename(tabsEl.querySelector(`.tab[data-id="${CSS.escape(id)}"]`));
     else if (it.value === 'dup') openSession({ presetId: c.preset?.id, cwd: c.cwd, here: true }); // con la cuenta de esta ventana
     else if (it.value === 'export') exportConversation(c, null, true);
+    else if (it.value === 'project') openProject(c.preset.id);
     else if (it.value === 'split') splitWindow(tabsEl.querySelector(`.tab[data-id="${CSS.escape(id)}"]`) || $('#tb-menu'), id);
+    else if (it.value === 'remote') setRemote(c);
+    else if (it.value === 'remote-url') { navigator.clipboard.writeText(url); toast('Enlace copiado'); }
     else if (it.value === 'close') closeTab(id);
     else if (it.value === 'others') closeTabs(state.tabs.filter((t) => t !== id));
     else if (it.value === 'right') closeTabs(state.tabs.slice(state.tabs.indexOf(id) + 1));
   });
 });
+
+// Remote Control de Claude Code: la pestaña se vuelve a lanzar con --remote-control (retomando la conversación)
+async function setRemote(c) {
+  const on = !c.remote;
+  await api.setTabLaunch(c.id, 'remote', on);
+  toast(on ? `Abre la app de Claude en el móvil › Code: «${tabTitle(c.id)}» aparece ahí${c.busy ? ' en cuanto termine' : ''}` : 'Ya no se controla desde el móvil');
+}
+// El enlace de la sesión (claude.ai/code/session_…) solo lo enseña Claude Code en su pantalla al arrancar:
+// el último que haya en la terminal (cambia cada vez que se vuelve a lanzar)
+function remoteUrl(id) {
+  const b = terms.get(id)?.term.buffer.active;
+  for (let i = (b?.length || 0) - 1; i >= 0; i--) {
+    const m = /https:\/\/claude\.ai\/code\/session_\w+/.exec(b.getLine(i)?.translateToString(true) || '');
+    if (m) return m[0];
+  }
+  return '';
+}
 
 tabsEl.addEventListener('dragstart', (e) => {
   const tab = e.target.closest('.tab');
@@ -1545,6 +1746,7 @@ $('#tb-keys').addEventListener('click', () => showHelp());
 $('#tb-menu').addEventListener('click', (e) => {
   openPopover(e.currentTarget, 'Claude Assistant', [
     { value: 'new', title: 'Nueva pestaña', desc: K('Ctrl+T') },
+    { value: 'incog', title: 'Nueva pestaña de incógnito', desc: K('Ctrl+Shift+N') + ' · se borra al cerrarla' },
     ...(state.config.presets || []).map((p) => ({ value: `preset:${p.id}`, title: `${p.emoji ? p.emoji + '  ' : ''}${p.name}`, desc: 'Abrir directamente' })),
     { value: 'history', title: 'Conversaciones anteriores', desc: K('Ctrl+H · retomar una conversación') },
     ...(current()?.messages?.length ? [{ value: 'export', title: 'Exportar la conversación…', desc: 'Markdown · /export' }] : []),
@@ -1560,6 +1762,7 @@ $('#tb-menu').addEventListener('click', (e) => {
   ], (it) => {
     if (it.value === 'setup') return openSetup();
     if (it.value === 'new') newTab();
+    else if (it.value === 'incog') newTab(true);
     else if (it.value === 'history') openHistory();
     else if (it.value === 'export') exportConversation(current(), null, true);
     else if (it.value === 'split') splitWindow($('#tb-menu'));
@@ -1854,6 +2057,7 @@ function messageHtml(c, m, i, isLast) {
     m.blocks.forEach((b, j) => { body += blockHtml(b, j); });
   }
 
+  if (!live && m.done && m.files?.length) body += resultsCard(m.files, c);
   // Mientras trabaja, el indicador va aparte (#working) para que su animación no se reinicie en cada repintado
   if (!live && m.done && m.blocks.length) {
     const canRetry = isLast && !m.old && c.terminal && !c.busy && c.messages.some((x) => rewindable(x) && !x.images?.length);
@@ -2002,6 +2206,21 @@ function flashCopied(btn) {
   }, 1400);
 }
 
+// Tarjeta «Resultados» bajo la respuesta: lo que Claude creó o cambió en ese turno. Clic: en el panel
+// (los cambios, si lo editó); a la derecha, abrirlo con su aplicación o en su carpeta
+function resultsCard(files, c) {
+  const rows = files.map((f) => {
+    const tab = f.edit && !f.created && !VIEW_EXT.test(f.path) && !NOT_TEXT.test(f.path) ? 'diff' : '';
+    const dir = f.path.slice(0, f.path.length - baseName(f.path).length);
+    return `<div class="result-row">
+      <button type="button" class="result-open" data-open-file="${esc(f.path)}" data-tab="${tab}" title="${esc(f.path)}">${VIEW_EXT.test(f.path) ? I.file : I.code}<span class="result-name">${esc(baseName(f.path))}</span><span class="result-dir">${esc(shortPath(dir))}</span>${f.created ? '<span class="result-tag">Nuevo</span>' : ''}</button>
+      <button type="button" class="icon-btn sm" data-action="result-app" data-path="${esc(f.path)}" title="Abrir con su aplicación">${I.external}</button>
+      <button type="button" class="icon-btn sm" data-action="result-folder" data-path="${esc(f.path)}" title="Mostrar en la carpeta">${I.folder}</button>
+    </div>`;
+  }).join('');
+  return `<div class="results"><div class="results-head">Resultados · ${files.length === 1 ? '1 archivo' : `${files.length} archivos`}</div>${rows}</div>`;
+}
+
 thread.addEventListener('click', (e) => {
   const link = e.target.closest('a[href]');
   if (link && LOCAL_URL.test(link.href) && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openArtifactUrl(link.href); return; }
@@ -2011,6 +2230,8 @@ thread.addEventListener('click', (e) => {
   if (!btn) return;
   if (btn.dataset.action === 'speak-msg') { speak(shownMessages(current())[btn.closest('.msg').dataset.i]); return; }
   if (btn.dataset.action === 'retry-msg') { retryLast(current()); return; }
+  if (btn.dataset.action === 'result-app') { api.openPath(btn.dataset.path); return; }
+  if (btn.dataset.action === 'result-folder') { api.showInFolder(btn.dataset.path); return; }
   if (btn.dataset.action === 'branch') { stepBranch(current(), Number(btn.closest('.msg').dataset.i), Number(btn.dataset.step)); return; }
   if (btn.dataset.action === 'edit-msg') { editMessage(current(), shownMessages(current())[btn.closest('.msg').dataset.i]); return; }
   if (btn.dataset.action === 'toggle-code') {
@@ -2718,7 +2939,7 @@ function openPlusMenu(anchor) {
     { value: 'files', title: 'Añadir archivos', desc: 'Como @ruta: Claude los lee de tu equipo' },
     { value: 'shot', title: 'Captura de pantalla', desc: 'Recorta una zona; un clic, entera' },
   ];
-  if (live) items.push({ sep: true }, { value: 'skills', title: 'Skills ›' }, { value: 'mcp', title: 'Conectores ›' });
+  if (live) items.push({ sep: true }, { value: 'skills', title: 'Skills ›' }, { value: 'mcp', title: 'Conectores ›' }, { value: 'style', title: 'Estilo de respuesta ›', desc: c.outputStyle ? STYLE_NAMES[c.outputStyle] || c.outputStyle : '' });
   openPopover(anchor, 'Añadir', items.map((it) => (it.desc ? { ...it, desc: K(it.desc) } : it)), async (it) => {
     if (it.value === 'image') $('#file-input').click();
     else if (it.value === 'files') {
@@ -2730,6 +2951,19 @@ function openPlusMenu(anchor) {
       focusInput();
     } else if (it.value === 'skills') openSkillsMenu(anchor, c);
     else if (it.value === 'mcp') openConnectorsMenu(anchor, c);
+    else if (it.value === 'style') openStyleMenu(anchor, c);
+  }, 'above');
+}
+// Estilos de salida de Claude Code (/output-style): solo en esta pestaña, que se vuelve a lanzar retomando la conversación
+const STYLE_NAMES = { Concise: 'Conciso', Explanatory: 'Explicativo', Learning: 'Aprendizaje', Proactive: 'Proactivo' };
+async function openStyleMenu(anchor, c) {
+  const list = await api.outputStyles(c.cwd);
+  const items = list.map((st) => ({ value: st.id, title: st.name, desc: st.desc.slice(0, 90), selected: (c.outputStyle || '') === st.id }));
+  items.push({ sep: true }, { info: true, title: 'Los tuyos, en ~/.claude/output-styles' });
+  openPopover(anchor, 'Estilo de respuesta de esta pestaña', items, async (it) => {
+    if ((c.outputStyle || '') === it.value) return;
+    await api.setTabLaunch(c.id, 'outputStyle', it.value);
+    toast(`Estilo: ${it.title}${c.busy ? ' (en cuanto termine)' : ''}`);
   }, 'above');
 }
 async function openSkillsMenu(anchor, c) {
@@ -2813,6 +3047,8 @@ window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault()
 window.addEventListener('drop', async (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
+  const ext = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).find(isMcpb);
+  if (ext) { await openSettings('ext'); return loadMcpb(ext); } // una extensión de escritorio: a instalarla
   for (const f of e.dataTransfer.files) {
     if (await addImageFile(f)) continue;
     const p = api.pathForFile(f);
@@ -3278,6 +3514,7 @@ api.onConv(async ({ convId, conv, from }) => {
   if (prev?.title !== conv.title) refreshSide(3000); // una conversación nueva o con título nuevo
   if (conv.files?.length) autoPreview(conv);
   refreshConvArtifact(convId);
+  refreshArtVersions(convId);
   if (convId !== state.activeId) return;
   if (prev?.files?.[0]?.at !== conv.files?.[0]?.at) renderDocsButton();
   const wasEmpty = $('#main').classList.contains('is-empty');
@@ -3416,6 +3653,7 @@ function showHelp() {
     ]],
     ['Pestañas', [
       [K('Ctrl+T o Ctrl+N'), 'Nueva pestaña'],
+      [K('Ctrl+Shift+N'), 'Nueva pestaña de incógnito (se borra al cerrarla)'],
       ['1…9', 'En el selector de presets, abrir ese preset'],
       [K('Ctrl+W'), 'Cerrar la pestaña'],
       [IS_MAC ? 'Ctrl+Tab o ⌘+AvPág' : 'Ctrl+Tab o Ctrl+AvPág', 'Pestaña siguiente'],
@@ -3508,6 +3746,8 @@ async function openSettings(tab = 'general') {
   form.shotHotkey.value = cfg.shotHotkey ?? '';
   form.voiceModel.value = cfg.voiceModel ?? '';
   form.voiceEffort.value = cfg.voiceEffort ?? '';
+  form.voiceWindowShot.checked = !!cfg.voiceWindowShot;
+  form.voiceTalk.checked = !!cfg.voiceTalk;
   form.whatsappView.value = cfg.whatsappView || 'hidden';
   fillLook(cfg.appearance);
   form.voicePreset.innerHTML = '<option value="">En blanco</option>' + (cfg.presets || []).map((p) => `<option value="${esc(p.id)}">${esc(`${p.emoji || ''} ${p.name}`.trim())}</option>`).join('');
@@ -3771,6 +4011,8 @@ form.addEventListener('submit', async (e) => {
     shotHotkey: form.shotHotkey.value.trim(),
     voiceModel: form.voiceModel.value,
     voiceEffort: form.voiceEffort.value,
+    voiceWindowShot: form.voiceWindowShot.checked,
+    voiceTalk: form.voiceTalk.checked,
     whatsappView: form.whatsappView.value,
     appearance: readLook(),
     ext: settingsExt,
@@ -3940,6 +4182,9 @@ function renderPicker() {
   const list = presets();
   const name = state.config?.userName?.trim();
   $('#picker-title').textContent = name ? `¿Con qué empezamos, ${name}?` : '¿Con qué empezamos?';
+  const incog = !!current()?.incognito;
+  $('#picker-incog').checked = incog;
+  $('#picker').classList.toggle('incog', incog);
   $('#preset-grid').innerHTML = list.map((p, i) => {
     const tags = [p.desktop && (IS_WIN || IS_MAC) ? `${I.terminal}Apps` : '', p.whatsapp ? `${I.terminal}WhatsApp` : '', p.chrome ? `${I.chrome}Chrome${p.chromeAsk ? ' · pregunta' : ''}` : '', p.startupPrompt?.trim() ? `${I.bolt}Arranque` : '', p.addDirs?.length ? `${I.folder}+${p.addDirs.length}` : ''].filter(Boolean);
     return `<div class="preset-card" tabindex="0" role="button" data-preset="${esc(p.id)}" style="--c:${esc(p.color)}">
@@ -3971,6 +4216,14 @@ function pickPreset(presetId) {
   openSession({ presetId: presetId || null, replace: id });
 }
 
+$('#picker-incog').addEventListener('change', (e) => {
+  const c = current();
+  if (!c?.picker) return;
+  c.incognito = e.target.checked;
+  c.title = c.incognito ? 'De incógnito' : 'Nueva pestaña';
+  renderPicker();
+  renderTabs();
+});
 $('#preset-grid').addEventListener('click', (e) => {
   const edit = e.target.closest('[data-edit]');
   if (edit) { e.stopPropagation(); return openPresetEditor(presets().find((p) => p.id === edit.dataset.edit)); }
@@ -4296,6 +4549,100 @@ $('#mcp-save').onclick = async () => {
   extList = r.list;
   renderSettingsExt();
 };
+// Extensiones de escritorio (.mcpb): se lee el manifiesto y se pide su user_config antes de instalar
+let mcpbFile = null;
+let mcpbInfo = null;
+const isMcpb = (p) => /\.(mcpb|dxt)$/i.test(p || '');
+async function loadMcpb(file) {
+  const msg = $('#mcpb-msg');
+  const form = $('#mcpb-form');
+  $('#mcpb-add').open = true;
+  msg.textContent = 'Leyendo…';
+  const r = await api.readMcpb(file);
+  if (!r.ok) { msg.textContent = r.error; form.hidden = true; $('#mcpb-save').hidden = true; mcpbFile = null; return; }
+  mcpbFile = file;
+  mcpbInfo = r.info;
+  const i = r.info;
+  const field = (u) => {
+    const id = `mcpb-f-${u.key}`;
+    const help = u.description ? `<span class="field-help">${esc(u.description)}</span>` : '';
+    const label = `<span class="field-label">${esc(u.title)}${u.required ? ' <span class="req">*</span>' : ''}</span>`;
+    if (u.type === 'boolean') return `<label class="switch-row"><span>${esc(u.title)}${help}</span><input type="checkbox" class="switch" data-key="${esc(u.key)}" data-type="boolean"${u.default ? ' checked' : ''}></label>`;
+    if (u.type === 'directory' || u.type === 'file') {
+      // El valor por defecto (que puede llevar ${HOME}…) queda de sugerencia: si se deja vacío, se usa
+      const def = [].concat(u.default ?? []).join(u.multiple ? ', ' : '');
+      const ph = esc(def ? `Por defecto: ${def}` : u.multiple ? 'Una ruta por línea' : '');
+      const box = u.multiple
+        ? `<textarea id="${id}" rows="2" spellcheck="false" data-key="${esc(u.key)}" data-type="${u.type}" data-multi="1" placeholder="${ph}"></textarea>`
+        : `<input id="${id}" spellcheck="false" data-key="${esc(u.key)}" data-type="${u.type}" placeholder="${ph}">`;
+      return `<div class="field">${label}<div class="mcpb-path">${box}<button type="button" class="btn sm" data-pick="${esc(u.key)}">Elegir…</button></div>${help}</div>`;
+    }
+    const type = u.sensitive ? 'password' : u.type === 'number' ? 'number' : 'text';
+    const def = u.default != null && !u.sensitive ? ` value="${esc(String(u.default))}"` : '';
+    const range = `${u.min != null ? ` min="${u.min}"` : ''}${u.max != null ? ` max="${u.max}"` : ''}`;
+    return `<div class="field">${label}<input id="${id}" type="${type}" spellcheck="false" autocomplete="off" data-key="${esc(u.key)}" data-type="${u.type}"${def}${range}>${help}</div>`;
+  };
+  form.innerHTML = `<div class="mcpb-head"><b>${esc(i.displayName)}</b>${i.version ? ` <span class="mcpb-ver">v${esc(i.version)}</span>` : ''}${i.author ? ` · ${esc(i.author)}` : ''}
+    ${i.description ? `<p class="field-help">${esc(i.description)}</p>` : ''}
+    ${i.tools.length ? `<p class="field-help">Herramientas: ${i.tools.map(esc).join(', ')}</p>` : ''}</div>${i.userConfig.map(field).join('')}`;
+  form.hidden = false;
+  $('#mcpb-save').hidden = false;
+  msg.textContent = `Se añadirá como «${i.name}».`;
+  form.querySelector('input:not([type=checkbox]), textarea')?.focus();
+}
+function mcpbValues() {
+  const out = {};
+  for (const el of $('#mcpb-form').querySelectorAll('[data-key]')) {
+    const k = el.dataset.key;
+    if (el.dataset.type === 'boolean') out[k] = el.checked;
+    else if (el.dataset.multi) out[k] = el.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    else if (el.dataset.type === 'number') { if (el.value !== '') out[k] = Number(el.value); }
+    else if (el.value.trim() !== '') out[k] = el.value.trim();
+  }
+  return out;
+}
+$('#mcpb-pick').onclick = async () => { const [f] = await api.pickMcpb('mcpb'); if (f) loadMcpb(f); };
+$('#mcpb-form').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-pick]');
+  if (!b) return;
+  const el = $('#mcpb-form').querySelector(`[data-key="${CSS.escape(b.dataset.pick)}"]`);
+  const paths = await api.pickMcpb(el.dataset.type, !!el.dataset.multi);
+  if (!paths.length) return;
+  el.value = el.dataset.multi ? [...el.value.split('\n').filter((s) => s.trim()), ...paths].join('\n') : paths[0];
+});
+$('#mcpb-save').onclick = async () => {
+  if (!mcpbFile) return;
+  const msg = $('#mcpb-msg');
+  const miss = mcpbInfo.userConfig.filter((u) => u.required && u.default == null && u.type !== 'boolean')
+    .filter((u) => { const v = mcpbValues()[u.key]; return v == null || (Array.isArray(v) && !v.length); });
+  if (miss.length) { msg.textContent = `Falta: ${miss.map((u) => u.title).join(', ')}.`; return; }
+  msg.textContent = 'Instalando…';
+  $('#mcpb-save').disabled = true;
+  const r = await api.installMcpb(mcpbFile, mcpbValues());
+  $('#mcpb-save').disabled = false;
+  if (!r.ok) { msg.textContent = r.error; return; }
+  toast(`«${mcpbInfo.displayName}» instalada: la verán las pestañas nuevas`);
+  mcpbFile = mcpbInfo = null;
+  $('#mcpb-form').hidden = true;
+  $('#mcpb-form').innerHTML = '';
+  $('#mcpb-save').hidden = true;
+  msg.textContent = '';
+  $('#mcpb-add').open = false;
+  extList = r.list;
+  renderSettingsExt();
+};
+// Soltar un .mcpb en Configuración › Conectores (en el resto de la ventana lo coge el drop general)
+const extSection = $('section[data-panel="ext"]');
+extSection.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); $('#mcpb-drop').classList.add('over'); } });
+extSection.addEventListener('dragleave', (e) => { if (!extSection.contains(e.relatedTarget)) $('#mcpb-drop').classList.remove('over'); });
+extSection.addEventListener('drop', (e) => {
+  $('#mcpb-drop').classList.remove('over');
+  const f = [...(e.dataTransfer?.files || [])].map((x) => api.pathForFile(x)).find(isMcpb);
+  e.preventDefault();
+  e.stopPropagation();
+  if (f) loadMcpb(f);
+  else $('#mcpb-msg').textContent = 'Eso no es un archivo .mcpb.';
+});
 // Tras «Conectar más ↗» en claude.ai, al volver a la app se vuelve a consultar (con sonda nueva)
 let extStale = false;
 document.addEventListener('click', (e) => { if (e.target.closest('.ext-link')) extStale = true; });
@@ -4374,6 +4721,8 @@ function openSchedEditor(s) {
   $('#sched-time').value = s.time;
   $('#sched-every').value = s.every || 60;
   form.schedMode.value = s.every ? 'every' : 'days';
+  form.schedWhere.value = 'local';
+  $('#sched-edit').querySelector('[name=schedWhere]').closest('.field').hidden = schedEditing !== 'new'; // la nube, solo al crearla
   syncSchedMode();
   $('#sched-msg').textContent = '';
   renderSched();
@@ -4381,14 +4730,27 @@ function openSchedEditor(s) {
 }
 function syncSchedMode() {
   document.querySelectorAll('.sched-when').forEach((el) => { el.hidden = el.dataset.mode !== form.schedMode.value; });
+  const cloud = form.schedWhere.value === 'cloud';
+  $('#sched-cloud-help').hidden = !cloud;
+  $('#sched-save').textContent = cloud ? 'Crear en la nube' : 'Guardar tarea';
+  $('#sched-every').min = cloud ? 60 : 5; // las rutinas de la nube, como mucho una vez por hora
 }
+// Abre una pestaña con /schedule (Claude Code crea y gestiona las rutinas de claude.ai) y la enseña
+async function cloudSchedule(o) {
+  const convId = await api.cloudSchedule(o);
+  if (!convId) { toast('No se pudo abrir la pestaña de la rutina.'); return; }
+  $('#settings').close();
+  for (let i = 0; i < 20 && !state.convs.has(convId); i++) await new Promise((r) => setTimeout(r, 100));
+  activateTab(convId);
+}
+$('#sched-cloud-list').onclick = () => cloudSchedule({ name: 'Rutinas en la nube', presetId: null, prompt: '/schedule list' });
 async function saveSchedules(list) {
   await patchConfig({ schedules: list });
   renderSched();
 }
 $('#sched-add').onclick = () => openSchedEditor(null);
 $('#sched-cancel').onclick = () => { schedEditing = null; renderSched(); };
-form.querySelectorAll('[name=schedMode]').forEach((r) => r.addEventListener('change', syncSchedMode));
+form.querySelectorAll('[name=schedMode], [name=schedWhere]').forEach((r) => r.addEventListener('change', syncSchedMode));
 $('#sched-save').onclick = async () => {
   const msg = $('#sched-msg');
   const every = form.schedMode.value === 'every' ? Math.max(5, parseInt($('#sched-every').value, 10) || 0) : 0;
@@ -4396,6 +4758,18 @@ $('#sched-save').onclick = async () => {
   const prompt = $('#sched-prompt').value.trim();
   if (!prompt) { msg.textContent = 'Falta el prompt.'; return; }
   if (!every && !days.length) { msg.textContent = 'Elige al menos un día.'; return; }
+  if (schedEditing === 'new' && form.schedWhere.value === 'cloud') {
+    const name = $('#sched-name').value.trim() || prompt.split('\n')[0].slice(0, 40);
+    const when = schedWhen({ every: every && Math.max(60, every), days, time: $('#sched-time').value || '09:00' }).toLowerCase();
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    schedEditing = null;
+    renderSched();
+    await cloudSchedule({
+      name, presetId: $('#sched-preset').value || null,
+      prompt: `/schedule Crea una rutina en la nube llamada «${name}» que se ejecute ${when} (zona horaria ${tz}) con estas instrucciones:\n\n${prompt}`,
+    });
+    return;
+  }
   const old = schedList().find((x) => x.id === schedEditing);
   const s = {
     ...old,
@@ -4821,7 +5195,8 @@ document.addEventListener('keydown', (e) => {
   // En la vista de terminal, Ctrl+F y Ctrl+H (retroceso) son de Claude Code
   if (k === 'f' && !e.shiftKey && !e.altKey && !termOwns && !document.querySelector('dialog[open]')) { e.preventDefault(); openFind(); return; }
   if (k === 'h' && !e.shiftKey && !e.altKey && !termOwns) { e.preventDefault(); openHistory(); return; }
-  if (k === 't' || k === 'n') { e.preventDefault(); newTab(); }
+  if (k === 'n' && e.shiftKey && !e.altKey) { e.preventDefault(); newTab(true); }
+  else if (k === 't' || k === 'n') { e.preventDefault(); newTab(); }
   else if (k === 'w') { e.preventDefault(); if (state.activeId) closeTab(state.activeId); }
   else if (k === 'tab') { e.preventDefault(); cycleTab(e.shiftKey ? -1 : 1); }
   else if (k === 'pagedown') { e.preventDefault(); cycleTab(1); }
@@ -4966,7 +5341,7 @@ new MutationObserver(() => {
 const histDialog = $('#history-dialog');
 const histInput = $('#hist-input');
 const histList = $('#hist-list');
-const hist = { items: [], shown: [], index: 0, all: false, cwd: '' };
+const hist = { items: [], shown: [], index: 0, all: false, cwd: '', hits: new Map(), hitsFor: '' };
 const samePath = (a, b) => {
   const norm = (p) => String(p || '').replace(/[\\/]+$/, '');
   return !!a && !!b && (IS_WIN || IS_MAC ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b));
@@ -4990,14 +5365,21 @@ function renderHistory() {
   scopeBtn.hidden = !hist.cwd;
   scopeBtn.textContent = hist.all ? 'Todas las carpetas' : `Solo ${baseName(hist.cwd)}`;
   scopeBtn.classList.toggle('on', !hist.all);
+  // Por título, mensaje o carpeta al momento; las que lo dicen en el texto llegan después (searchHistoryText)
+  const hits = hist.hitsFor === words.join(' ') ? hist.hits : new Map();
   hist.shown = hist.items.filter((it) => {
     if (!hist.all && hist.cwd && !samePath(it.cwd, hist.cwd)) return false;
     const hay = foldText(`${it.title} ${it.prompt} ${it.cwd}`);
-    return words.every((w) => hay.includes(w));
+    it.snippet = '';
+    if (words.every((w) => hay.includes(w))) return true;
+    if (!hits.has(it.id)) return false;
+    it.snippet = hits.get(it.id);
+    return true;
   }).slice(0, 200);
   hist.index = Math.min(hist.index, Math.max(0, hist.shown.length - 1));
   if (!hist.shown.length) {
-    histList.innerHTML = `<div class="hist-empty">${hist.loading ? 'Cargando…' : words.length ? 'Ninguna conversación coincide.' : 'No hay conversaciones en esta carpeta. Pulsa Tab para ver todas.'}</div>`;
+    const searching = words.length && hist.hitsFor !== words.join(' ');
+    histList.innerHTML = `<div class="hist-empty">${hist.loading || searching ? (searching ? 'Buscando en el texto…' : 'Cargando…') : words.length ? `Ninguna conversación coincide${hist.all || !hist.cwd ? '' : ' en esta carpeta. Pulsa Tab para buscar en todas'}.` : 'No hay conversaciones en esta carpeta. Pulsa Tab para ver todas.'}</div>`;
     return;
   }
   histList.innerHTML = hist.shown.map((it, i) => {
@@ -5007,13 +5389,44 @@ function renderHistory() {
       ${preset ? presetAvatar(preset, 'hist-avatar') : `<span class="hist-avatar plain">${sparkSvg()}</span>`}
       <div class="hist-main">
         <div class="hist-title">${esc(it.title)}</div>
-        ${it.prompt && it.prompt !== it.title ? `<div class="hist-prompt">${esc(it.prompt)}</div>` : ''}
+        ${it.snippet ? `<div class="hist-prompt hist-snip">${markWords(it.snippet, words)}</div>` : it.prompt && it.prompt !== it.title ? `<div class="hist-prompt">${esc(it.prompt)}</div>` : ''}
       </div>
       <div class="hist-meta"><span>${esc(agoText(it.mtime))}</span><span title="${esc(it.cwd)}">${esc(baseName(it.cwd) || '')}</span>${open ? `<span class="hist-open">${open}</span>` : ''}</div>
     </div>`;
   }).join('');
   histList.setAttribute('aria-activedescendant', `hist-${hist.index}`);
   histList.querySelector('.hist-item.sel')?.scrollIntoView({ block: 'nearest' });
+}
+
+// Resalta las palabras buscadas (sin mayúsculas ni tildes, como el filtro)
+function markWords(text, words) {
+  const f = foldText(text);
+  const marks = [];
+  for (const w of words) for (let i = f.indexOf(w); i >= 0; i = f.indexOf(w, i + w.length)) marks.push([i, i + w.length]);
+  marks.sort((a, b) => a[0] - b[0]);
+  let out = '', pos = 0;
+  for (const [a, b] of marks) {
+    if (a < pos) continue;
+    out += esc(text.slice(pos, a)) + `<mark>${esc(text.slice(a, b))}</mark>`;
+    pos = b;
+  }
+  return out + esc(text.slice(pos));
+}
+
+let histSearchTimer = 0;
+function searchHistoryText() {
+  clearTimeout(histSearchTimer);
+  const words = foldText(histInput.value.trim()).split(/s+/).filter(Boolean);
+  const key = words.join(' ');
+  if (!words.length || words.join('').length < 2) { hist.hits = new Map(); hist.hitsFor = key; return; }
+  histSearchTimer = setTimeout(async () => {
+    let hits = [];
+    try { hits = await api.searchHistory(key); } catch {}
+    if (foldText(histInput.value.trim()).split(/s+/).filter(Boolean).join(' ') !== key) return; // ya se escribe otra cosa
+    hist.hits = new Map(hits.map((h) => [h.id, h.snippet]));
+    hist.hitsFor = key;
+    if (histDialog.open) renderHistory();
+  }, 150);
 }
 
 function selectHistory(i) {
@@ -5036,6 +5449,8 @@ async function openHistory() {
   hist.index = 0;
   hist.loading = true;
   histInput.value = '';
+  hist.hits = new Map();
+  hist.hitsFor = '';
   renderHistory();
   histDialog.showModal();
   histInput.focus();
@@ -5066,7 +5481,7 @@ async function openHistoryItem(it) {
   toast(`Retomando «${it.title.length > 60 ? it.title.slice(0, 60) + '…' : it.title}»`);
 }
 
-histInput.addEventListener('input', () => { hist.index = 0; renderHistory(); });
+histInput.addEventListener('input', () => { hist.index = 0; searchHistoryText(); renderHistory(); });
 histInput.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
@@ -5182,7 +5597,7 @@ function renderSide() {
     const live = g.rows.filter((r) => r.status && r.status !== 'open').length;
     html += `<div class="side-sec${closed ? ' closed' : ''}"><button type="button" class="side-head" data-group="${esc(g.key || '_')}">
       ${g.p ? presetAvatar(g.p, 'side-avatar') : `<span class="side-avatar plain">${sparkSvg()}</span>`}<span class="side-gname">${esc(g.p ? g.p.name : 'Sin preset')}</span>
-      ${closed && live ? `<span class="side-count">${live}</span>` : ''}<span class="side-chev">${I.chevronDown}</span></button>
+      ${closed && live ? `<span class="side-count">${live}</span>` : ''}${g.p ? `<span class="side-proj" data-project="${esc(g.p.id)}" title="Abrir el proyecto: conversaciones, instrucciones, memoria y archivos">${I.panel}</span>` : ''}<span class="side-chev">${I.chevronDown}</span></button>
       ${closed ? '' : shown.map(rowHtml).join('') + (g.rows.length > SIDE_PER_GROUP ? `<button type="button" class="side-showall" data-all="${esc(g.key || '_')}">${all ? 'Ver menos' : `Ver ${g.rows.length - SIDE_PER_GROUP} más`}</button>` : '')}</div>`;
   }
   sideList.innerHTML = html || `<div class="side-empty">${side.loaded ? 'Aún no hay conversaciones.' : 'Cargando…'}</div>`;
@@ -5270,6 +5685,8 @@ function sideMenu(sid, anchor) {
 }
 sideList.addEventListener('click', (e) => {
   if (e.target.closest('input')) return;
+  const projBtn = e.target.closest('[data-project]');
+  if (projBtn) return openProject(projBtn.dataset.project);
   const head = e.target.closest('[data-group]');
   if (head) {
     const cfg = sideCfg();
@@ -5285,6 +5702,8 @@ sideList.addEventListener('click', (e) => {
   sideOpen(item.dataset.sid);
 });
 sideList.addEventListener('contextmenu', (e) => {
+  const head = e.target.closest('[data-group]');
+  if (head && presets().some((p) => p.id === head.dataset.group)) { e.preventDefault(); return openProject(head.dataset.group); }
   const item = e.target.closest('.side-item');
   if (!item) return;
   e.preventDefault();
@@ -5294,6 +5713,257 @@ sideList.addEventListener('contextmenu', (e) => {
 $('#side-toggle').onclick = toggleSidebar;
 $('#side-new').onclick = () => newTab();
 $('#side-search').onclick = () => openHistory();
+
+// ---------- Página del proyecto: un preset con sus conversaciones, instrucciones, memoria y archivos ----------
+// Como los proyectos de Claude: todo lo de una carpeta de trabajo en un sitio. Se abre desde la cabecera de
+// su grupo en la barra lateral, el menú de la pestaña o la tarjeta del preset.
+const projDialog = $('#project-dialog');
+const proj = { id: null, items: [], hits: new Map(), hitsFor: '', instrSaved: '', mdSaved: '', md: null, mem: [], memDir: null, memFile: null, memSaved: '', warned: false };
+const projPreset = () => presets().find((p) => p.id === proj.id);
+const projDirty = () => ($('#proj-instr').value !== proj.instrSaved || (proj.md && $('#proj-md').value !== proj.mdSaved)) ? 'instr'
+  : proj.memFile && $('#proj-mem-text').value !== proj.memSaved ? 'mem' : '';
+
+async function openProject(id, tab = 'convs') {
+  const p = presets().find((x) => x.id === id);
+  if (!p || document.querySelector('dialog[open]')) return;
+  closePopover();
+  Object.assign(proj, { id, items: [], hits: new Map(), hitsFor: '', instrSaved: p.instructions || '', mdSaved: '', md: null, mem: [], memDir: null, memFile: null, memSaved: '', warned: false, loading: true });
+  $('#proj-avatar').innerHTML = presetAvatar(p, 'proj-avatar');
+  $('#proj-name').textContent = p.name;
+  $('#proj-cwd').textContent = shortPath(p.cwd);
+  $('#proj-cwd').title = `${p.cwd}\nAbrir la carpeta`;
+  $('#proj-q').value = '';
+  $('#proj-instr').value = proj.instrSaved;
+  for (const k of ['#proj-md', '#proj-mem-text']) { $(k).value = ''; $(k).disabled = true; }
+  $('#proj-msg').textContent = '';
+  $('#proj-md-state').textContent = '';
+  renderProjFiles();
+  renderProjConvs();
+  projDialog.showModal();
+  projTab(tab);
+  const [items, md, memList] = await Promise.all([api.history().catch(() => []), api.projectMd(id).catch(() => null), api.memoryList().catch(() => [])]);
+  if (proj.id !== id || !projDialog.open) return;
+  const cfg = sideCfg();
+  proj.items = items.filter((it) => sideGroupOf(it, cfg) === id);
+  proj.loading = false;
+  renderProjConvs();
+  proj.md = md;
+  proj.mdSaved = md?.text || '';
+  $('#proj-md').value = proj.mdSaved;
+  $('#proj-md').disabled = !md;
+  $('#proj-md-path').textContent = md?.file || 'la carpeta del preset no existe';
+  $('#proj-md-state').textContent = md && !md.exists ? 'sin crear' : '';
+  const m = (md?.memDirs || []).map((d) => memList.find((x) => x.dir === d)).find(Boolean)
+    || memList.find((x) => x.dir !== '~' && samePath(x.label, p.cwd));
+  proj.memDir = m?.dir || null;
+  proj.mem = m?.files || [];
+  openProjMem(proj.mem[0]?.name || null);
+}
+function projTab(tab) {
+  projDialog.querySelectorAll('[data-ptab]').forEach((b) => b.classList.toggle('active', b.dataset.ptab === tab));
+  projDialog.querySelectorAll('[data-ppanel]').forEach((s) => s.classList.toggle('active', s.dataset.ppanel === tab));
+  (tab === 'convs' ? $('#proj-q') : projDialog.querySelector(`[data-ptab="${tab}"]`)).focus();
+}
+// Cambios sin guardar: se avisa una vez; el segundo intento descarta
+function projLeave() {
+  const dirty = projDirty();
+  if (!dirty || proj.warned) { proj.warned = false; return true; }
+  proj.warned = true;
+  projTab(dirty);
+  $(dirty === 'mem' ? '#proj-mem-msg' : '#proj-msg').textContent = 'Hay cambios sin guardar: guárdalos o vuelve a pulsar para descartarlos.';
+  return false;
+}
+
+function renderProjConvs() {
+  const words = foldText($('#proj-q').value.trim()).split(/\s+/).filter(Boolean);
+  const hits = proj.hitsFor === words.join(' ') ? proj.hits : new Map();
+  const cfg = sideCfg();
+  const rows = proj.items.filter((it) => {
+    it.psnip = '';
+    if (words.every((w) => foldText(`${sideTitle(it, cfg, null)} ${it.prompt}`).includes(w))) return true;
+    if (!hits.has(it.id)) return false;
+    it.psnip = hits.get(it.id);
+    return true;
+  });
+  $('#proj-convs').innerHTML = rows.length ? rows.map((it) => {
+    const c = sideConvOf(it.id);
+    const title = sideTitle(it, cfg, c);
+    const open = c ? 'abierta aquí' : it.openIn ? 'abierta en otra ventana' : '';
+    return `<div class="hist-item" role="option" data-id="${esc(it.id)}">
+      <div class="hist-main">
+        <div class="hist-title">${esc(title)}</div>
+        ${it.psnip ? `<div class="hist-prompt hist-snip">${markWords(it.psnip, words)}</div>` : it.prompt && it.prompt !== title ? `<div class="hist-prompt">${esc(it.prompt)}</div>` : ''}
+      </div>
+      <div class="hist-meta"><span>${esc(agoText(it.mtime))}</span>${open ? `<span class="hist-open">${open}</span>` : ''}</div>
+    </div>`;
+  }).join('') : `<div class="hist-empty">${proj.loading ? 'Cargando…' : words.length ? (proj.hitsFor === words.join(' ') ? 'Ninguna conversación coincide.' : 'Buscando en el texto…') : 'Aún no hay conversaciones en este proyecto.'}</div>`;
+}
+let projSearchTimer = 0;
+$('#proj-q').addEventListener('input', () => {
+  clearTimeout(projSearchTimer);
+  const key = foldText($('#proj-q').value.trim()).split(/\s+/).filter(Boolean).join(' ');
+  if (key.replace(/ /g, '').length < 2) { proj.hits = new Map(); proj.hitsFor = key; }
+  else projSearchTimer = setTimeout(async () => {
+    let hits = [];
+    try { hits = await api.searchHistory(key); } catch {}
+    if (foldText($('#proj-q').value.trim()).split(/\s+/).filter(Boolean).join(' ') !== key) return;
+    proj.hits = new Map(hits.map((h) => [h.id, h.snippet]));
+    proj.hitsFor = key;
+    if (projDialog.open) renderProjConvs();
+  }, 150);
+  renderProjConvs();
+});
+$('#proj-q').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const first = $('#proj-convs .hist-item');
+  if (first) projOpenConv(first.dataset.id);
+});
+$('#proj-convs').addEventListener('click', (e) => {
+  const row = e.target.closest('.hist-item');
+  if (row) projOpenConv(row.dataset.id);
+});
+async function projOpenConv(sid) {
+  const it = proj.items.find((x) => x.id === sid);
+  const p = projPreset();
+  if (!it || !p || !projLeave()) return;
+  projDialog.close();
+  const c = sideConvOf(sid);
+  if (c) return activateTab(c.id);
+  if (it.openIn && state.convs.has(it.openIn)) return activateTab(it.openIn);
+  const title = sideTitle(it, sideCfg(), null);
+  if (await openElsewhere({ ...it })) return toast('Esa conversación ya está abierta en otra ventana.');
+  const cur = current();
+  const unused = cur && !cur.busy && !cur.messages.length && isPicker(cur.id) ? cur.id : null;
+  await openSession({ presetId: p.id, cwd: it.cwd || p.cwd, resume: it.id, title, replace: unused });
+}
+
+// Instrucciones: las del preset y el CLAUDE.md de su carpeta
+async function saveProjInstr() {
+  const p = projPreset();
+  if (!p) return;
+  const instr = $('#proj-instr').value;
+  if (instr !== proj.instrSaved) {
+    state.config.presets = await api.savePreset({ ...p, instructions: instr });
+    proj.instrSaved = instr;
+    if (current()?.picker) renderPicker();
+    renderPresetList();
+  }
+  if (proj.md && $('#proj-md').value !== proj.mdSaved) {
+    const text = $('#proj-md').value;
+    if (!await api.projectMdWrite(p.id, text)) { $('#proj-msg').textContent = 'No se pudo guardar el CLAUDE.md.'; return; }
+    proj.mdSaved = text;
+    $('#proj-md-state').textContent = '';
+  }
+  proj.warned = false;
+  $('#proj-msg').textContent = 'Guardado: vale para las conversaciones que se abran a partir de ahora.';
+}
+$('#proj-save').onclick = saveProjInstr;
+
+// Memoria automática de la carpeta
+async function openProjMem(name) {
+  proj.memFile = name;
+  const text = name ? await api.memoryRead(proj.memDir, name) : null;
+  proj.memSaved = text ?? '';
+  const ta = $('#proj-mem-text');
+  ta.value = proj.memSaved;
+  ta.disabled = !name || text === null;
+  $('#proj-mem-save').disabled = ta.disabled;
+  const del = $('#proj-mem-del');
+  del.hidden = !name || name === 'MEMORY.md';
+  del.classList.remove('armed');
+  del.textContent = 'Eliminar';
+  $('#proj-mem-msg').textContent = '';
+  $('#proj-mem-files').innerHTML = proj.mem.length ? proj.mem.map((f) => `<button type="button" class="mem-file${f.name === name ? ' active' : ''}" data-name="${esc(f.name)}">
+      <span class="mem-name">${esc(f.name.replace(/\.md$/, ''))}</span>
+      <span class="mem-meta">${esc(fmtWhen(f.mtime))} · ${fmtSize(f.size)}</span>
+    </button>`).join('') : '<div class="ext-empty">Claude aún no ha apuntado nada sobre esta carpeta.</div>';
+}
+$('#proj-mem-files').addEventListener('click', (e) => {
+  const b = e.target.closest('.mem-file');
+  if (b && b.dataset.name !== proj.memFile && projLeave()) openProjMem(b.dataset.name);
+});
+async function reloadProjMem(name) {
+  const m = (await api.memoryList()).find((x) => x.dir === proj.memDir);
+  proj.mem = m?.files || [];
+  await openProjMem(proj.mem.some((f) => f.name === name) ? name : proj.mem[0]?.name || null);
+}
+$('#proj-mem-save').onclick = async () => {
+  const text = $('#proj-mem-text').value;
+  if (!await api.memoryWrite(proj.memDir, proj.memFile, text)) { $('#proj-mem-msg').textContent = 'No se pudo guardar.'; return; }
+  proj.memSaved = text;
+  proj.warned = false;
+  await reloadProjMem(proj.memFile);
+  $('#proj-mem-msg').textContent = 'Guardado';
+};
+$('#proj-mem-del').onclick = async () => {
+  const del = $('#proj-mem-del');
+  if (!del.classList.contains('armed')) { del.classList.add('armed'); del.textContent = 'Pulsa otra vez para eliminar'; return; }
+  if (!await api.memoryDelete(proj.memDir, proj.memFile)) { $('#proj-mem-msg').textContent = 'No se pudo eliminar.'; return; }
+  await reloadProjMem(null);
+  toast('Recuerdo enviado a la papelera.');
+};
+for (const id of ['#proj-instr', '#proj-md', '#proj-mem-text']) {
+  $(id).addEventListener('input', () => { proj.warned = false; $(id === '#proj-mem-text' ? '#proj-mem-msg' : '#proj-msg').textContent = projDirty() ? 'Sin guardar' : ''; });
+  $(id).addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (id === '#proj-mem-text' ? $('#proj-mem-save') : $('#proj-save')).click(); }
+  });
+}
+
+// Archivos de conocimiento (preset.knowledge): Claude sabe que están y los lee cuando hacen falta
+function renderProjFiles() {
+  const files = projPreset()?.knowledge || [];
+  $('#proj-files').innerHTML = files.map((f, i) => `<div class="proj-file" title="${esc(f)}">${VIEW_EXT.test(f) ? I.file : I.code}
+      <span class="result-name">${esc(baseName(f))}</span><span class="result-dir">${esc(shortPath(f.slice(0, f.length - baseName(f).length)))}</span>
+      <button type="button" class="icon-btn sm" data-kact="open" data-i="${i}" title="Abrir con su aplicación">${I.external}</button>
+      <button type="button" class="icon-btn sm" data-kact="folder" data-i="${i}" title="Mostrar en la carpeta">${I.folder}</button>
+      <button type="button" class="icon-btn sm" data-kact="del" data-i="${i}" title="Quitar de la lista (no borra el archivo)">${I.x}</button>
+    </div>`).join('');
+}
+async function saveKnowledge(list) {
+  const p = projPreset();
+  if (!p) return;
+  state.config.presets = await api.savePreset({ ...p, knowledge: list });
+  renderProjFiles();
+}
+$('#proj-files').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-kact]');
+  const files = projPreset()?.knowledge || [];
+  const f = b && files[b.dataset.i];
+  if (!f) return;
+  if (b.dataset.kact === 'open') api.openPath(f);
+  else if (b.dataset.kact === 'folder') api.showInFolder(f);
+  else saveKnowledge(files.filter((x) => x !== f));
+});
+$('#proj-add').onclick = async () => {
+  const p = projPreset();
+  const paths = await api.pickPaths(p?.cwd, 'Archivos de conocimiento del proyecto');
+  if (!paths?.length) return;
+  const have = p.knowledge || [];
+  await saveKnowledge([...have, ...paths.filter((x) => !have.some((h) => samePath(h, x)))]);
+};
+
+projDialog.querySelector('.proj-nav').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ptab]');
+  if (b) projTab(b.dataset.ptab);
+});
+$('#proj-cwd').onclick = () => { const p = projPreset(); if (p?.cwd) api.openPath(p.cwd); };
+$('#proj-new').onclick = () => {
+  const p = projPreset();
+  if (!p || !projLeave()) return;
+  projDialog.close();
+  const cur = current();
+  openSession({ presetId: p.id, replace: cur && isPicker(cur.id) ? cur.id : null });
+};
+$('#proj-edit').onclick = () => {
+  const p = projPreset();
+  if (!p || !projLeave()) return;
+  projDialog.close();
+  openPresetEditor(p);
+};
+$('#proj-close').onclick = () => { if (projLeave()) projDialog.close(); };
+projDialog.addEventListener('cancel', (e) => { if (!projLeave()) e.preventDefault(); });
+projDialog.addEventListener('click', (e) => { if (e.target === projDialog && projLeave()) projDialog.close(); });
+projDialog.addEventListener('close', () => focusInput());
 
 // ---------- Dividir en dos ventanas (Ctrl+Shift+D) ----------
 // Ventanas de verdad, lado a lado, para que cada una pueda llevar su cuenta de Claude.

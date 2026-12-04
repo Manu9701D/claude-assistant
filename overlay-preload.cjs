@@ -11,4 +11,7 @@ contextBridge.exposeInMainWorld('assist', {
   focus: () => ipcRenderer.send('assist:focus'),
   open: () => ipcRenderer.send('assist:open'),
   close: () => ipcRenderer.send('assist:close'),
+  speak: (text) => ipcRenderer.invoke('assist:speak', text),
+  quiet: () => ipcRenderer.send('assist:quiet'),
+  talk: (on) => ipcRenderer.send('assist:talk', on),
 });
