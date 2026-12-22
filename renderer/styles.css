@@ -242,7 +242,7 @@ html[data-os="linux"] body:not(.is-pane) .tb-controls { width: calc(100vw - env(
 .side-btn { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; color: var(--text-2); text-align: left; }
 .side-btn svg { width: 16px; height: 16px; color: var(--muted); }
 .side-btn:hover { background: var(--raised); color: var(--text); }
-.side-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 16px; scrollbar-width: thin; }
+.side-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 16px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 .side-sec { margin-top: 10px; }
 .side-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: left; }
 .side-head.static { cursor: default; text-transform: uppercase; letter-spacing: .05em; font-size: 11px; }

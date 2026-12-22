@@ -24,7 +24,7 @@ Se mejora **Claude Assistant**, la app Electron desde la que probablemente corre
 ## La app
 Cada pestaña es el `claude` interactivo de la terminal (node-pty), visto como chat. **El objetivo es parecerse lo más posible a la terminal de Claude Code.**
 - `main.mjs`: ventana, bandeja, atajos, configuración, presets, uso del plan, IPC, procesos por pestaña, `restartApp`.
-- `preload.cjs`: puente IPC. `renderer/app.js`: toda la interfaz. CSS: `styles` (general), `parity` (piezas como Claude Code), `output`, `presets`, `appearance` (variables de Configuración › Apariencia, que fija `applyAppearance`). `renderer/spark.js`: el icono.
+- `preload.cjs`: puente IPC. `renderer/app.js`: toda la interfaz. CSS: `styles` (general), `parity` (piezas como Claude Code), `output`, `presets`, `appearance` (variables de Configuración › Apariencia, que fija `applyAppearance`). `renderer/spark.js`: el icono. `renderer/attention.js` (centro de atención, Ctrl+J), `palette.js` (Ctrl+K) y `timeline.js` (línea de tiempo), con `ideas.css`; `futuro.css` es el estilo Futurista (`appearance.style`, `data-style="futuro"` en `<html>`; se carga la última y sin ella queda el Clásico; el color de la barra nativa, en `TITLEBAR_FUTURO` de main.mjs, debe coincidir con su `--titlebar`); se cargan antes que `app.js`, que llama a sus `init…`. Lo que se prueba sin interfaz, en `pure.js` (`tests/pure.test.mjs`). Las tarjetas (`promptHtml`, `bindPrompts`, `respond`) sirven a la pestaña de su `[data-conv]`, no siempre a la activa.
 - `assist.mjs` + `overlay-preload.cjs` + `renderer/overlay.*`: asistente por voz (Whisper local, `voice:transcribe`); `tts.mjs` lee en voz alta con la voz del sistema (modo conversación, `voiceTalk`).
 - `mcpb.mjs`: extensiones de escritorio `.mcpb` (Configuración › Conectores o soltar el archivo): las descomprime en `<datos>/extensiones/<nombre>` y las registra con `claude mcp add-json -s user`. `browser.mjs`: navegador integrado del panel (`<webview>` con partición `persist:navegador`, permitida aparte en `will-attach-webview`) y herramientas `navegador_*` en `appMcp` (el MCP `claude-assistant` de cada pestaña, con `&tab=`).
 - `accounts.mjs`: cuentas (`/login`), cifradas con AES y una clave en `accounts.key` (DPAPI, compartida por las dos apps). Cambia la activa reescribiendo `~/.claude/.credentials.json` y `oauthAccount` de `~/.claude.json`. Cuenta por ventana (`winAccount`, `conv.account`): `profile(key)` monta `%APPDATA%\claude-assistant\perfiles\<cuenta>` (credenciales y `.claude.json` propios, junctions al resto de `~/.claude`) y la pestaña se lanza con `CLAUDE_CONFIG_DIR`; la activa global va sin él. Uso del plan: una sonda por cuenta.
@@ -45,6 +45,7 @@ Cada pestaña es el `claude` interactivo de la terminal (node-pty), visto como c
 
 ## Gustos del usuario (apunta aquí lo nuevo)
 - Selectores y menús iguales a los de Claude Code (modelo, effort, `AskUserQuestion`), con Tab, flechas y ratón.
-- Interfaz estilo Claude, cuidada. Salida limpia: el trabajo intermedio en fichas plegables, separadas por lo que Claude va contando (que se ve en el chat), y la respuesta debajo.
+- Interfaz estilo Claude, cuidada y con estética futurista (cristal, luz en los bordes). Salida limpia: el trabajo intermedio en fichas plegables, separadas por lo que Claude va contando (que se ve en el chat), y la respuesta debajo.
 - Al abrir, pestaña limpia: solo se reabren las pestañas al reiniciar para aplicar cambios.
 - Sin mensajes de arranque automáticos en los presets.
+- Nada que gaste suscripción por su cuenta (p. ej. resúmenes automáticos).

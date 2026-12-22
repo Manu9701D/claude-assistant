@@ -1250,7 +1250,7 @@ function repoList(cwd) {
     api.listFiles(cwd).then((res) => {
       r.files = res?.files || [];
       r.more = res?.more;
-    }).catch(() => {}).finally(() => { r.loading = false; r.at = Date.now(); if (!artQuick.hidden) renderQuick(); });
+    }).catch(() => {}).finally(() => { r.loading = false; r.at = Date.now(); if (!artQuick.hidden) renderQuick(); palRefresh(); });
   }
   return r;
 }
@@ -1578,6 +1578,7 @@ function renderTabs() {
   renderSide();
   document.title = (c?.messages.length ? `${c.title} · Claude` : 'Claude Assistant') + (state.config?.profile ? ' (pruebas)' : '') + (state.markEmail ? ` — ${state.markEmail}` : '');
   syncTabOrder();
+  renderAttention();
 }
 
 // La activa, siempre a la vista: la tira cambia de ancho con la ventana, los medidores de uso y al crecer una nueva
@@ -1795,7 +1796,7 @@ tabsEl.addEventListener('contextmenu', (e) => {
     ...(c?.picker ? [] : [{ value: 'dup', title: c?.preset ? `Otra pestaña de ${c.preset.name}` : 'Otra pestaña en la misma carpeta' }]),
     ...(c?.preset && presets().some((p) => p.id === c.preset.id) ? [{ value: 'project', title: `Abrir el proyecto «${c.preset.name}»`, desc: 'Conversaciones, instrucciones, memoria y archivos' }] : []),
     ...(c?.messages?.length ? [{ value: 'export', title: 'Exportar a Markdown…' }] : []),
-    ...(c?.picker ? [] : [{ value: 'split', title: 'Mover a la otra mitad', desc: 'Con la misma cuenta, a la mitad derecha de esta ventana; con otra, a una ventana al lado' }]),
+    ...(c?.picker ? [] : [{ value: 'split', title: 'Mover a la otra mitad', desc: isSplit() ? '' : 'Con la misma cuenta, a la mitad derecha de esta ventana; con otra, a una ventana al lado' }]),
     ...(c?.terminal ? [{ value: 'remote', title: 'Controlar desde el móvil', selected: !!c.remote, desc: 'En la app de Claude del móvil (Code) o en claude.ai/code' }] : []),
     ...(url ? [{ value: 'remote-url', title: 'Copiar el enlace de control remoto', desc: url.replace('https://', '') }] : []),
     { sep: true },
@@ -1808,6 +1809,7 @@ tabsEl.addEventListener('contextmenu', (e) => {
     else if (it.value === 'dup') openSession({ presetId: c.preset?.id, cwd: c.cwd, here: true }); // con la cuenta de esta ventana
     else if (it.value === 'export') exportConversation(c, null, true);
     else if (it.value === 'project') openProject(c.preset.id);
+    else if (it.value === 'split' && isSplit()) moveToHalf(id);
     else if (it.value === 'split') splitWindow(tabsEl.querySelector(`.tab[data-id="${CSS.escape(id)}"]`) || $('#tb-menu'), id);
     else if (it.value === 'remote') setRemote(c);
     else if (it.value === 'remote-url') { navigator.clipboard.writeText(url); toast('Enlace copiado'); }
@@ -1875,9 +1877,12 @@ tabsEl.addEventListener('dragend', async () => {
   // ventana no hay drop sino un dragleave justo antes de dragend: ese no cuenta como salir
   const left = dragOver?.left && performance.now() - dragOver.left > 60;
   const over = dragOver && !left ? (dragOver.strip ? 'strip' : 'window') : null;
+  const side = !left && dragOver?.side;
   dragOver = null;
+  $('#split-zone').hidden = true;
+  if (side) return moveToHalf(id);
   // Una pestaña nueva sin usar no tiene sesión: la otra ventana abre la suya
-  if (await api.dropTab(isPicker(id) ? null : id, { alone, over }) === 'moved') closeTab(id, { moved: true });
+  if (await api.dropTab(isPicker(id) ? null : id, { alone, over, draft: draftOf(id) }) === 'moved') closeTab(id, { moved: true });
 });
 let dragOver = null;
 const inStrip = (e) => e.clientY < ($('#titlebar')?.offsetHeight || 44);
@@ -1886,9 +1891,13 @@ window.addEventListener('dragover', (e) => {
   if (!e.dataTransfer?.types.includes('application/x-tab')) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'move';
-  if (dragId) dragOver = { strip: inStrip(e) };
+  if (!dragId) return;
+  // Sobre la derecha del chat, soltarla parte la ventana en dos (si no lo está ya)
+  const side = !isSplit() && !isPicker(dragId) && !inStrip(e) && e.clientX > innerWidth * 0.55;
+  dragOver = { strip: inStrip(e), side };
+  if ($('#split-zone').hidden === side) $('#split-zone').hidden = !side;
 });
-document.addEventListener('dragleave', (e) => { if (dragId && dragOver && !e.relatedTarget) dragOver.left = performance.now(); }); // salió de la ventana
+document.addEventListener('dragleave', (e) => { if (dragId && dragOver && !e.relatedTarget) { dragOver.left = performance.now(); $('#split-zone').hidden = true; } }); // salió de la ventana
 window.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.types.includes('application/x-tab')) return;
   e.preventDefault();
@@ -1897,9 +1906,10 @@ window.addEventListener('drop', (e) => {
 });
 
 // Pestaña que llega de otra ventana: se coloca donde se soltó
-api.onTakeTab(({ conv, x }) => {
+api.onTakeTab(({ conv, x, draft }) => {
   if (state.convs.has(conv.id)) return activateTab(conv.id);
   state.convs.set(conv.id, conv);
+  if (draft) state.drafts.set(conv.id, draft);
   let at = state.tabs.length;
   if (x != null) {
     const i = [...tabsEl.querySelectorAll('.tab')].findIndex((el) => { const r = el.getBoundingClientRect(); return x < r.left + r.width / 2; });
@@ -1917,6 +1927,7 @@ $('#tb-settings').addEventListener('click', () => openSettings());
 $('#tb-keys').addEventListener('click', () => showHelp());
 $('#tb-menu').addEventListener('click', (e) => {
   openPopover(e.currentTarget, 'Claude Assistant', [
+    { value: 'palette', title: 'Buscar en todo…', desc: K('Ctrl+K') + ' · presets, conversaciones, acciones y archivos' },
     { value: 'new', title: 'Nueva pestaña', desc: K('Ctrl+T') },
     { value: 'incog', title: 'Nueva pestaña de incógnito', desc: K('Ctrl+Shift+N') + ' · se borra al cerrarla' },
     ...(state.config.presets || []).map((p) => ({ value: `preset:${p.id}`, title: `${p.emoji ? p.emoji + '  ' : ''}${p.name}`, desc: 'Abrir directamente' })),
@@ -1925,6 +1936,7 @@ $('#tb-menu').addEventListener('click', (e) => {
     { sep: true },
     ...(state.accountCount > 1 ? [{ value: 'account-window', title: 'Nueva ventana con otra cuenta…', desc: 'Cada ventana lleva el color de su cuenta' }] : []),
     { value: 'split', title: 'Dividir en dos', desc: K('Ctrl+Shift+D') + ' · con la misma cuenta, esta ventana en dos mitades; con otra, dos ventanas lado a lado' },
+    ...(isSplit() ? [{ value: 'join', title: 'Juntar las mitades', desc: 'Todas las pestañas en una; también cerrando las de un lado' }] : []),
     { value: 'tile', title: 'Colocar las ventanas lado a lado' },
     { sep: true },
     { value: 'presets', title: 'Gestionar presets' },
@@ -1933,6 +1945,8 @@ $('#tb-menu').addEventListener('click', (e) => {
     { value: 'setup', title: 'Puesta a punto', desc: 'Lo necesario para funcionar' },
   ], (it) => {
     if (it.value === 'setup') return openSetup();
+    if (it.value === 'palette') return openPalette();
+    if (it.value === 'join') return api.joinSplit();
     if (it.value === 'new') newTab();
     else if (it.value === 'incog') newTab(true);
     else if (it.value === 'history') openHistory();
@@ -2289,14 +2303,17 @@ function renderThread() {
 const workingEl = $('#working');
 workingEl.querySelector('.spark').innerHTML = sparkSvg();
 function updateWorking() {
+  renderTimeline();
   const c = current();
   const last = c?.messages?.at(-1);
   const live = !!(c?.busy && !c.picker && last?.role === 'assistant' && !last.done);
   workingEl.hidden = !live;
+  const waiting = !!c?.prompts?.length || screenAsks.has(c?.id);
+  $('#stage').classList.toggle('is-working', live && !waiting); // el haz del cuadro de texto (futuro.css)
   if (!live) return;
   const runningTool = last.blocks.findLast((b) => b.type === 'tool' && b.result === undefined);
   let label = 'Pensando…';
-  if (c.prompts?.length || screenAsks.has(c.id)) label = 'Esperando tu respuesta…';
+  if (waiting) label = 'Esperando tu respuesta…';
   else if (runningTool) label = `${toolMeta(runningTool.name).label}…`;
   const labelEl = workingEl.querySelector('.shimmer');
   if (labelEl.textContent !== label) labelEl.textContent = label;
@@ -2475,7 +2492,8 @@ function permissionBody(p) {
   return toolInputHtml(b);
 }
 
-function promptHtml(p) {
+// Las tarjetas salen en el chat y en el centro de atención (attention.js): id es la conversación a la que contestan
+function promptHtml(p, id) {
   if (p.kind === 'permission') {
     const meta = toolMeta(p.toolName);
     const opts = [
@@ -2512,7 +2530,7 @@ function promptHtml(p) {
     </div>`;
   }
   // plan: las opciones son las de su diálogo en la terminal, que se contesta con el teclado
-  const read = termPlanOptions(current()?.id);
+  const read = termPlanOptions(id);
   const opts = read || [
     { n: 1, label: 'Sí, y aceptar ediciones automáticamente' },
     { n: 2, label: 'Sí, pero preguntar antes de cada cambio' },
@@ -2536,7 +2554,7 @@ function renderPrompts() {
   const stick = nearBottom();
   state.promptSig = sig;
   const was = promptsEl.querySelector('[data-kind="screen"]') && [...promptsEl.querySelectorAll('.opt')].indexOf(document.activeElement);
-  promptsEl.innerHTML = prompts.map(promptHtml).join('') + (screen ? dialogHtml(screen) : '');
+  promptsEl.innerHTML = prompts.map((p) => promptHtml(p, c.id)).join('') + (screen ? dialogHtml(screen) : '');
   if (screen) {
     scrollToBottom();
     // Sin quitar el foco a quien está escribiendo: podría contestar sin querer
@@ -2544,7 +2562,7 @@ function renderPrompts() {
     return;
   }
   promptsEl.querySelectorAll('.prompt-card').forEach((card) => {
-    if (card.dataset.kind === 'question') initQuestion(card, prompts.find((p) => p.id === card.dataset.id));
+    if (card.dataset.kind === 'question') initQuestion(card, prompts.find((p) => p.id === card.dataset.id), c.id);
   });
   if (prompts.length) { scrollToBottom(); promptsEl.querySelector('.opt, .q-opt')?.focus({ preventScroll: true }); } else if (stick) scrollToBottom();
   // El diálogo del plan aún no se había pintado en la terminal: se vuelven a leer sus opciones
@@ -2558,7 +2576,7 @@ function renderPrompts() {
   }
 }
 
-function initQuestion(card, p) {
+function initQuestion(card, p, id) {
   const qs = p.input.questions || [];
   const sel = qs.map(() => new Set());
   const other = qs.map(() => '');
@@ -2607,63 +2625,67 @@ function initQuestion(card, p) {
       if (other[qi].trim()) labels.push(other[qi].trim());
       answers[q.question] = labels.join(', ');
     });
-    respond(p.id, { answers });
+    respond(p.id, { answers }, id);
   });
   refresh();
 }
 
-function respond(promptId, payload) {
-  const c = current();
+function respond(promptId, payload, id = state.activeId) {
+  const c = state.convs.get(id);
   if (!c) return;
   api.respond(c.id, promptId, payload);
   const t = terms.get(c.id); // su diálogo sigue un momento en la pantalla: no es otro nuevo
   if (t) { t.answeredAt = Date.now(); setTimeout(() => watchDialog(t), 3200); }
-  promptsEl.querySelector(`.prompt-card[data-id="${CSS.escape(promptId)}"]`)?.classList.add('answered');
-  setTimeout(focusInput, 50);
+  document.querySelectorAll(`.prompt-card[data-id="${CSS.escape(promptId)}"]`).forEach((el) => el.classList.add('answered'));
+  setTimeout(() => (attnOpen() ? attnNext() : focusInput()), 50);
 }
 
-promptsEl.addEventListener('click', (e) => {
+function bindPrompts(root) {
+root.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const card = btn.closest('.prompt-card');
   const id = card.dataset.id;
+  const conv = card.closest('[data-conv]')?.dataset.conv || state.activeId;
   const fb = card.querySelector('.feedback');
   switch (btn.dataset.act) {
     case 'screen': {
-      const c = current();
       card.classList.add('answered');
-      answerDialog(c.id, screenAsks.get(c.id)?.options[btn.dataset.n]?.label, Number(btn.dataset.n)).then((ok) => {
+      answerDialog(conv, screenAsks.get(conv)?.options[btn.dataset.n]?.label, Number(btn.dataset.n)).then((ok) => {
         card.classList.remove('answered');
-        if (!ok && screenAsks.has(c.id)) toast('No he podido elegirla desde aquí: contéstalo en la terminal (Ctrl+º).');
+        if (!ok && screenAsks.has(conv)) toast('No he podido elegirla desde aquí: contéstalo en la terminal (Ctrl+º).');
       });
       return undefined;
     }
-    case 'screen-key': return dialogKey(current().id, btn.dataset.key === 'esc' ? '\x1b' : '\r');
-    case 'screen-term': return setTermView(current().id, 'terminal');
-    case 'allow': return respond(id, { decision: 'allow' });
-    case 'always': return respond(id, { decision: 'always' });
+    case 'screen-key': return dialogKey(conv, btn.dataset.key === 'esc' ? '\x1b' : '\r');
+    case 'screen-term':
+      closeAttention(false);
+      if (conv !== state.activeId) activateTab(conv);
+      return setTermView(conv, 'terminal');
+    case 'allow': return respond(id, { decision: 'allow' }, conv);
+    case 'always': return respond(id, { decision: 'always' }, conv);
     case 'deny':
       fb.hidden = false;
       fb.querySelector('textarea').focus();
       return undefined;
-    case 'deny-send': return respond(id, { decision: 'deny', feedback: fb.querySelector('textarea').value });
+    case 'deny-send': return respond(id, { decision: 'deny', feedback: fb.querySelector('textarea').value }, conv);
     case 'tplan':
-      termSyncMode(current());
-      return respond(id, { option: Number(btn.dataset.n) });
+      termSyncMode(state.convs.get(conv));
+      return respond(id, { option: Number(btn.dataset.n) }, conv);
     case 'tkeep':
       fb.dataset.n = btn.dataset.n;
       fb.hidden = false;
       fb.querySelector('textarea').focus();
       return undefined;
-    case 'tkeep-send': return respond(id, { option: Number(fb.dataset.n), feedback: fb.querySelector('textarea').value });
-    case 'skip': return respond(id, { skip: true });
+    case 'tkeep-send': return respond(id, { option: Number(fb.dataset.n), feedback: fb.querySelector('textarea').value }, conv);
+    case 'skip': return respond(id, { skip: true }, conv);
     default: return undefined;
   }
 });
 // Selector de opciones como en la terminal: ↑/↓ recorren las opciones (y «Otra respuesta»),
 // Enter/Espacio eligen, Tab pasa a los botones y el ratón mueve la misma selección.
 const NAV = '.opt, .q-opt, .q-other input';
-promptsEl.addEventListener('keydown', (e) => {
+root.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   const card = e.target.closest('.prompt-card');
   if (!card || e.target.tagName === 'TEXTAREA') return;
@@ -2676,12 +2698,12 @@ promptsEl.addEventListener('keydown', (e) => {
   next.focus();
   next.scrollIntoView({ block: 'nearest' });
 }, true);
-promptsEl.addEventListener('mouseover', (e) => {
+root.addEventListener('mouseover', (e) => {
   const el = e.target.closest('.opt, .q-opt');
   if (el && document.activeElement !== el && document.activeElement?.tagName !== 'TEXTAREA') el.focus({ preventScroll: true });
 });
 
-promptsEl.addEventListener('keydown', (e) => {
+root.addEventListener('keydown', (e) => {
   const card = e.target.closest('.prompt-card');
   if (!card || card.dataset.kind === 'question') return;
   if (e.target.tagName === 'TEXTAREA') {
@@ -2696,6 +2718,8 @@ promptsEl.addEventListener('keydown', (e) => {
     if (opt) { e.preventDefault(); opt.click(); }
   }
 });
+}
+bindPrompts(promptsEl);
 
 // ---------- Lista de tareas (fija sobre el cuadro de texto, como en la terminal) ----------
 const collapsedTasks = new Set();
@@ -3367,6 +3391,7 @@ acEl.addEventListener('mousedown', (e) => {
 // ---------- Compositor ----------
 function focusInput() {
   setTimeout(() => {
+    if (attnOpen()) return; // se está contestando desde el centro de atención
     if (current()?.picker) { $('#preset-grid .preset-card')?.focus({ preventScroll: true }); return; }
     if (current()?.terminal && termViewOf(current().id) === 'terminal') { focusTerm(); return; }
     if (!document.querySelector('dialog[open]') && !promptsEl.querySelector('.prompt-card:not(.answered)')) input.focus();
@@ -3860,6 +3885,11 @@ function showHelp() {
       [K('Ctrl+M'), 'Dictar por voz'],
       [K('Ctrl+F'), 'Buscar en la conversación (Enter / Shift+Enter: siguiente / anterior)'],
     ]],
+    ['Moverse', [
+      [K('Ctrl+K'), 'Buscar en todo: pestañas, presets, acciones, conversaciones y archivos (en la terminal, ' + K('Ctrl+Shift+K') + ')'],
+      [K('Ctrl+J'), 'Centro de atención: contestar lo que espera en cualquier pestaña (en la terminal, ' + K('Ctrl+Shift+J') + ')'],
+      [IS_MAC ? '⌥↑ / ⌥↓' : 'Alt+↑ / Alt+↓', 'Saltar de un mensaje tuyo a otro'],
+    ]],
     ['Pestañas', [
       [K('Ctrl+T o Ctrl+N'), 'Nueva pestaña'],
       [K('Ctrl+Shift+N'), 'Nueva pestaña de incógnito (se borra al cerrarla)'],
@@ -4247,7 +4277,7 @@ form.addEventListener('submit', async (e) => {
 // ---------- Apariencia: colores, imagen de fondo, tamaño de letra, ancho, márgenes, tipografías y zoom ----------
 // Se guarda en config.appearance; lo que coincide con el valor por defecto se deja al CSS (appearance.css).
 const LOOK_DEFAULTS = { fontSize: 15, lineHeight: 1.7, width: 768, pad: 28, chatFont: 'sans', chatFontName: '', uiFont: '', monoFont: '', termSize: 14, zoom: 1,
-  palette: 'claude', accent: '#d97757', bgImage: '', bgOpacity: 0.3, bgBlur: 12, code: 'claude', transcript: 'normal', reduceMotion: false };
+  palette: 'claude', accent: '#d97757', bgImage: '', bgOpacity: 0.3, bgBlur: 12, code: 'claude', transcript: 'normal', reduceMotion: false, style: 'futuro' };
 const LOOK_FULL_WIDTH = 1648; // el máximo del control: todo el ancho de la ventana
 const rootCss = getComputedStyle(document.documentElement);
 const BASE_SANS = rootCss.getPropertyValue('--sans').trim();
@@ -4281,11 +4311,14 @@ function applyAppearance(look) {
   css('--sans', uiFont, !uiFont);
   setTermLook(a.termSize, quoteFont(a.monoFont));
   api.setZoom(a.zoom);
+  if (a.style === 'clasico') delete root.dataset.style; else root.dataset.style = 'futuro'; // futuro.css
   // Paleta (appearance.css): la de Claude es la de siempre; la personalizada toma el color elegido
   if (a.palette === 'claude') delete root.dataset.palette;
   else root.dataset.palette = a.palette;
   css('--tint', a.accent, a.palette !== 'custom');
   css('--accent-l', a.accent, a.palette !== 'custom');
+  const themeKey = `${a.style} ${a.palette} ${a.accent}`; // la terminal toma sus colores de estas variables
+  if (themeKey !== state.lookTheme) { state.lookTheme = themeKey; retheme(); }
   // Imagen de fondo, tenue y difuminada detrás del chat
   document.body.classList.toggle('has-bg', !!a.bgImage);
   css('--bg-image', a.bgImage && `url("${fileUrl(a.bgImage)}")`, !a.bgImage);
@@ -4322,6 +4355,7 @@ function fillLook(look) {
   form.lookChatFontName.value = a.chatFontName;
   form.lookUiFont.value = a.uiFont;
   form.lookMonoFont.value = a.monoFont;
+  form.lookStyle.value = a.style;
   form.lookPalette.value = a.palette;
   form.lookAccent.value = a.accent;
   form.lookCode.value = a.code;
@@ -4335,6 +4369,7 @@ function readLook() {
   for (const [k, f] of Object.entries(lookFields)) a[k] = Number(form[f].value);
   a.chatFont = form.lookChatFont.value || 'sans';
   a.chatFontName = cleanFont(form.lookChatFontName.value);
+  a.style = form.lookStyle.value || 'futuro';
   a.uiFont = cleanFont(form.lookUiFont.value);
   a.monoFont = cleanFont(form.lookMonoFont.value);
   if (a.chatFont === 'custom' && !a.chatFontName) a.chatFont = 'sans';
@@ -5356,7 +5391,7 @@ function typeToInput(e) {
   if (e.key.length !== 1 && e.key !== 'Dead') return false; // solo caracteres (Dead: tildes)
   if (e.key === ' ' && e.target.closest?.('button, summary, [role="button"], [role="tab"]')) return false;
   const t = e.target;
-  if (t.closest?.('input, textarea, select, [contenteditable], .xterm, .prompt-card, dialog, #find')) return false;
+  if (t.closest?.('input, textarea, select, [contenteditable], .xterm, .prompt-card, dialog, #find, #attn-panel, #timeline')) return false;
   const c = current();
   if (!c || c.picker || (c.terminal && termViewOf(c.id) === 'terminal')) return false;
   if (document.querySelector('dialog[open]') || !pop.hidden || input.disabled || input.offsetParent === null) return false;
@@ -5374,6 +5409,7 @@ document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return; // ya lo ha usado un menú o el autocompletado
     if (mic.state === 'rec') { e.preventDefault(); stopDictation(true); return; }
     if (!pop.hidden) { closePopover(); return; }
+    if (attnOpen()) { e.preventDefault(); closeAttention(); return; }
     if (ac.open || document.querySelector('dialog[open]')) return;
     const c = current();
     // En la vista de terminal, Esc ya lo recibe Claude Code
@@ -5407,6 +5443,9 @@ document.addEventListener('keydown', (e) => {
   const inTerm = current()?.terminal && termViewOf(current().id) === 'terminal';
   // (en macOS van con ⌘, que no llega a Claude Code: valen también en la terminal)
   const termOwns = inTerm && !IS_MAC;
+  // Con Mayús también desde la terminal, donde Ctrl+K y Ctrl+J son de Claude Code
+  if (k === 'k' && !e.altKey && !e.defaultPrevented && (e.shiftKey || !termOwns)) { e.preventDefault(); openPalette(); return; }
+  if (k === 'j' && !e.altKey && !e.defaultPrevented && (e.shiftKey || !termOwns) && !document.querySelector('dialog[open]')) { e.preventDefault(); toggleAttention(); return; }
   if (k === 'd' && e.shiftKey && !e.altKey) { e.preventDefault(); splitWindow($('#tb-menu')); return; }
   if (k === 'e' && e.shiftKey && !e.altKey) { e.preventDefault(); toggleSidebar(); return; }
   if (k === 'f' && e.shiftKey && !e.altKey && !document.querySelector('dialog[open]')) { e.preventDefault(); togglePanel(); return; }
@@ -5639,13 +5678,13 @@ function markWords(text, words) {
 let histSearchTimer = 0;
 function searchHistoryText() {
   clearTimeout(histSearchTimer);
-  const words = foldText(histInput.value.trim()).split(/s+/).filter(Boolean);
+  const words = foldText(histInput.value.trim()).split(/\s+/).filter(Boolean);
   const key = words.join(' ');
   if (!words.length || words.join('').length < 2) { hist.hits = new Map(); hist.hitsFor = key; return; }
   histSearchTimer = setTimeout(async () => {
     let hits = [];
     try { hits = await api.searchHistory(key); } catch {}
-    if (foldText(histInput.value.trim()).split(/s+/).filter(Boolean).join(' ') !== key) return; // ya se escribe otra cosa
+    if (foldText(histInput.value.trim()).split(/\s+/).filter(Boolean).join(' ') !== key) return; // ya se escribe otra cosa
     hist.hits = new Map(hits.map((h) => [h.id, h.snippet]));
     hist.hitsFor = key;
     if (histDialog.open) renderHistory();
@@ -6195,7 +6234,7 @@ async function splitWindow(anchor, id = null) {
   const moving = id && !isPicker(id) ? id : null;
   const go = async (account) => {
     try {
-      if (await api.splitWindow({ id: moving, account }) === 'moved') closeTab(moving, { moved: true });
+      if (await api.splitWindow({ id: moving, account, draft: draftOf(moving) }) === 'moved') closeTab(moving, { moved: true });
     } catch (err) {
       toast(errText(err), 'err');
     }
@@ -6217,6 +6256,39 @@ api.onSplit(({ fraction }) => {
   document.body.classList.toggle('split-left', !!fraction);
   document.documentElement.style.setProperty('--split', fraction || 1);
 });
+
+// Lo que hay a medio escribir en una pestaña, para que se vaya con ella a otra ventana
+function draftOf(id) {
+  if (id && id === state.activeId) saveDraft();
+  const d = id && state.drafts.get(id);
+  return d && (d.text || d.attachments?.length) ? d : undefined;
+}
+// A la otra mitad (con la misma cuenta, sin preguntar); si la ventana no está partida, la parte
+async function moveToHalf(id) {
+  if (!id || isPicker(id)) return;
+  try {
+    if (await api.splitWindow({ id, draft: draftOf(id) }) === 'moved') closeTab(id, { moved: true });
+  } catch (err) { toast(errText(err), 'err'); }
+}
+api.onJoin(async () => {
+  for (const id of state.tabs.filter((t) => !isPicker(t))) await moveToHalf(id);
+  api.closeWindow();
+});
+{
+  const bar = $('#split-bar');
+  let to = 0;
+  let raf = 0;
+  bar.addEventListener('pointerdown', (e) => { if (e.button) return; e.preventDefault(); bar.setPointerCapture(e.pointerId); bar.classList.add('moving'); to = 0; });
+  bar.addEventListener('pointermove', (e) => {
+    if (!bar.classList.contains('moving')) return;
+    to = e.clientX / innerWidth;
+    if (!raf) raf = requestAnimationFrame(() => { raf = 0; api.setSplit(to, false); });
+  });
+  const end = () => { if (!bar.classList.contains('moving')) return; bar.classList.remove('moving'); if (to) api.setSplit(to, true); };
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('lostpointercapture', end);
+  bar.addEventListener('dblclick', () => api.setSplit(0.5, true));
+}
 
 async function tileWindows() {
   if (await api.tileWindows() < 2) toast(`Solo hay una ventana. Usa «Dividir en dos» (${K('Ctrl+Shift+D')}) con otra cuenta para abrir otra al lado.`);
@@ -6389,6 +6461,11 @@ $('#setup-done').onclick = async () => { await finishSetup(); setupDialog.close(
 $('#setup-preset').onclick = async () => { await finishSetup(); setupDialog.close(); openPresetEditor(null); };
 setupDialog.addEventListener('cancel', () => finishSetup());
 
+initAttention();
+initPalette();
+initTimeline();
+new ResizeObserver(() => renderTimeline()).observe($('#stage'));
+
 // ---------- Inicio: una pestaña limpia, salvo al reabrir tras un reinicio ----------
 (async () => {
   applyConfigUi(await api.getConfig());
@@ -6404,6 +6481,7 @@ setupDialog.addEventListener('cancel', () => finishSetup());
     state.convs.set(c.id, c);
     state.tabs.push(c.id);
   }
+  for (const [id, d] of boot?.drafts || []) state.drafts.set(id, d);
   if (state.tabs.length) activateTab(state.convs.has(boot.active) ? boot.active : state.tabs[0]);
   else await newTab();
   if (boot?.note?.rolledBack) toast('La versión nueva no llegó a arrancar y se ha vuelto a la anterior. Tus cambios siguen en la copia de pruebas.', 'err');

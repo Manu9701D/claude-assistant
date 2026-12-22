@@ -23,7 +23,8 @@ function termTheme() {
     selectionBackground: darkQuery.matches ? 'rgba(217, 119, 87, 0.35)' : 'rgba(201, 100, 66, 0.25)',
   };
 }
-darkQuery.addEventListener('change', () => { for (const t of terms.values()) t.term.options.theme = termTheme(); });
+const retheme = () => { for (const t of terms.values()) t.term.options.theme = termTheme(); };
+darkQuery.addEventListener('change', retheme);
 
 // Letra de la terminal (Configuración → Apariencia, ver applyAppearance en app.js)
 // En Linux, con el respaldo de símbolos de styles.css (⎿ ✻ ⏵… no vienen en todas las distribuciones)
@@ -115,6 +116,7 @@ function ensureTerm(conv) {
     }
     if (e.ctrlKey && !e.altKey && !e.shiftKey && APP_KEYS.has(k)) return false;
     if (e.ctrlKey && k === 'tab') return false;
+    if (e.ctrlKey && e.shiftKey && (k === 'k' || k === 'j')) return false; // paleta y centro de atención
     if (e.ctrlKey && e.shiftKey && k === 'd') return false; // dividir en dos ventanas (si no, llegaría un Ctrl+D)
     if (e.ctrlKey && isToggleKey(e)) return false; // Ctrl+º: volver al chat
     if (e.key === 'F1') return false; // lista de atajos de la app

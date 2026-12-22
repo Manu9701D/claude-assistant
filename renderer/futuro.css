@@ -1,0 +1,201 @@
+/* ============ Estilo «Futurista» (data-style="futuro" en <html>; Configuración › Apariencia › Estilo) ============
+   Una cabina: base de tinta, paneles de cristal que flotan y bordes hechos de luz. La única fuente de luz es el
+   acento de la paleta, con un contraluz frío (--cool). Va el último y todo cuelga de [data-style=futuro]: sin el
+   atributo, la app se ve como siempre. Nada anima en reposo; el haz del cuadro solo mueve transform. */
+:root[data-style="futuro"] {
+  --glass-a: 70%;
+  --bg: #f3f4f7;
+  --side: #eceef2;
+  --surface: #ffffff;
+  --raised: #e4e7ed;
+  --titlebar: #e6e9ee;
+  --user-bubble: #e7eaf0;
+  --text: #0f1218;
+  --text-2: #323846;
+  --muted: #5f6777;
+  --faint: #8d95a5;
+  --border: rgba(24, 34, 60, .1);
+  --border-strong: rgba(24, 34, 60, .19);
+  --code-bg: #eaedf3;
+  --cool: #3f7fd0;
+  --sheen: rgba(255, 255, 255, .9);
+  --on-accent: #fff;
+  --accent: #bd5733;
+  --accent-hover: #a94a29;
+  --accent-soft: rgba(189, 87, 51, .12);
+  --shadow: 0 1px 2px rgba(20, 28, 50, .05), 0 10px 30px rgba(20, 28, 50, .08);
+  --shadow-lg: 0 2px 6px rgba(20, 28, 50, .07), 0 28px 70px rgba(20, 28, 50, .2);
+  --display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, 'Adwaita Sans', Cantarell, 'Noto Sans', sans-serif;
+}
+:root[data-style="futuro"][data-palette] {
+  --bg: color-mix(in oklab, #f5f6f8 94%, var(--tint));
+  --side: color-mix(in oklab, #eef0f3 90%, var(--tint));
+  --raised: color-mix(in oklab, #e6e8ed 88%, var(--tint));
+  --titlebar: color-mix(in oklab, #e6e9ee 90%, var(--tint));
+  --user-bubble: color-mix(in oklab, #e8ebf0 88%, var(--tint));
+  --code-bg: color-mix(in oklab, #eceff4 92%, var(--tint));
+  --accent: color-mix(in oklab, var(--accent-l) 90%, black);
+  --accent-hover: color-mix(in oklab, var(--accent) 85%, black);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-style="futuro"] {
+    --bg: #0c0e13;
+    --side: #10131a;
+    --surface: #161a22;
+    --raised: #222834;
+    --titlebar: #0a0c10;
+    --user-bubble: #1a1f2a;
+    --text: #f2f5fa;
+    --text-2: #cfd6e3;
+    --muted: #949eb1;
+    --faint: #687186;
+    --border: rgba(170, 195, 240, .1);
+    --border-strong: rgba(170, 195, 240, .19);
+    --code-bg: #090b0f;
+    --cool: #6fb3ff;
+    --sheen: rgba(200, 220, 255, .09);
+    --on-accent: #180a04;
+    --accent: #f5875f;
+    --accent-hover: #ff9d78;
+    --accent-soft: rgba(245, 135, 95, .15);
+    --code-inline: #ffab8c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 12px 34px rgba(0, 0, 0, .34);
+    --shadow-lg: 0 2px 8px rgba(0, 0, 0, .4), 0 30px 80px rgba(0, 0, 0, .62);
+  }
+  :root[data-style="futuro"][data-palette] {
+    --bg: color-mix(in oklab, #0c0e12 94%, var(--tint));
+    --side: color-mix(in oklab, #11141a 93%, var(--tint));
+    --surface: color-mix(in oklab, #171b22 92%, var(--tint));
+    --raised: color-mix(in oklab, #232933 90%, var(--tint));
+    --titlebar: color-mix(in oklab, #0a0c10 95%, var(--tint));
+    --user-bubble: color-mix(in oklab, #1b202a 90%, var(--tint));
+    --code-bg: color-mix(in oklab, #090b0f 95%, var(--tint));
+    --accent: color-mix(in oklab, var(--accent-d) 92%, white);
+    --accent-hover: color-mix(in oklab, var(--accent) 82%, white);
+    --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+}
+
+/* ---- Lienzo: dos luces muy tenues, fijas; con imagen de fondo, manda la imagen ---- */
+[data-style="futuro"] body {
+  background:
+    radial-gradient(60vw 46vh at 82% -8%, color-mix(in srgb, var(--accent) 17%, transparent), transparent 70%),
+    radial-gradient(56vw 50vh at 8% 108%, color-mix(in srgb, var(--cool) 14%, transparent), transparent 70%),
+    var(--bg);
+}
+[data-style="futuro"] body.has-bg { background: var(--bg); }
+[data-style="futuro"] ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+[data-style="futuro"] #dock::before { display: none; }
+
+/* ---- Barra de título: pestañas que flotan; la activa lleva la luz debajo ---- */
+[data-style="futuro"] #tabs { align-items: center; padding: 0 6px; gap: 3px; }
+[data-style="futuro"] .tab { height: 32px; border-radius: 10px; border: 1px solid transparent; }
+[data-style="futuro"] .tab:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
+[data-style="futuro"] .tab.active { background: linear-gradient(var(--raised), var(--surface)); border-color: var(--border-strong); box-shadow: inset 0 1px 0 var(--sheen); }
+[data-style="futuro"] .tab.active::before { display: none; }
+[data-style="futuro"] .tab.active::after {
+  left: 18%; right: 18%; bottom: -1px; width: auto; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); box-shadow: 0 0 12px 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+[data-style="futuro"] .tab:not(.active):not(:hover) + .tab:not(.active):not(:hover)::before { left: -2px; top: 9px; bottom: 9px; }
+[data-style="futuro"] .tb-btn { margin-top: 0; }
+
+/* ---- Paneles de los lados: piezas sueltas de cristal ---- */
+[data-style="futuro"] #sidebar, [data-style="futuro"] #artifact {
+  margin: 8px 0 10px 10px; border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
+  background: color-mix(in srgb, var(--side) 78%, transparent); box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-sm);
+}
+[data-style="futuro"] #artifact { margin: 8px 10px 10px 0; background: var(--surface); }
+[data-style="futuro"] .artifact-resize { left: 0; }
+[data-style="futuro"] .side-item, [data-style="futuro"] .side-btn { border-radius: 10px; }
+[data-style="futuro"] .side-item:hover, [data-style="futuro"] .side-btn:hover { background: color-mix(in srgb, var(--raised) 65%, transparent); }
+[data-style="futuro"] .side-item.active { background: linear-gradient(90deg, var(--accent-soft), color-mix(in srgb, var(--raised) 55%, transparent) 60%); }
+[data-style="futuro"] .side-item.active::before {
+  content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ---- Títulos: fuera la serifa ---- */
+[data-style="futuro"] :is(.picker-title, #greeting, .settings-body h3, .settings-nav h2, .prompt-title, .pc-name, .pe-head h2, #perm h2, .upd h2, .keys h2, .setup h2, .hist h2, #attn-panel h2, .drop-card strong) {
+  font-family: var(--display); letter-spacing: -.015em;
+}
+[data-style="futuro"] :is(.picker-title, #greeting) { font-weight: 300; font-size: 42px; letter-spacing: -.035em; color: var(--text); }
+[data-style="futuro"] :is(.settings-body h3, .settings-nav h2, .pe-head h2, #perm h2, .upd h2, .keys h2, .setup h2, .hist h2) { font-weight: 400; }
+[data-style="futuro"] :is(.prompt-title, .pc-name, #attn-panel h2) { font-weight: 500; }
+[data-style="futuro"] :is(.picker-spark, .welcome-spark) { filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) 60%, transparent)); }
+
+/* ---- Presets: cada uno ilumina su tarjeta desde arriba con su color ---- */
+[data-style="futuro"] .preset-card {
+  background: color-mix(in srgb, var(--surface) var(--glass-a), transparent); border-radius: 20px;
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-sm);
+}
+[data-style="futuro"] .preset-card::before {
+  height: 130px; border-radius: 0; opacity: .75; pointer-events: none; transition: opacity .2s;
+  background: linear-gradient(90deg, transparent 12%, var(--c) 50%, transparent 88%) top / 100% 1px no-repeat,
+    radial-gradient(75% 100% at 50% 0, color-mix(in srgb, var(--c) 30%, transparent), transparent 72%);
+}
+[data-style="futuro"] .preset-card > * { position: relative; }
+[data-style="futuro"] .preset-card > :is(.pc-num, .pc-edit) { position: absolute; }
+[data-style="futuro"] .preset-card:is(:hover, :focus-visible) { border-color: color-mix(in srgb, var(--c) 60%, var(--border)); box-shadow: inset 0 1px 0 var(--sheen), 0 18px 44px -14px color-mix(in srgb, var(--c) 50%, transparent); }
+[data-style="futuro"] .preset-card:focus-visible { outline: 2px solid color-mix(in srgb, var(--c) 70%, transparent); outline-offset: 2px; }
+[data-style="futuro"] .preset-card:is(:hover, :focus-visible)::before { opacity: 1; }
+[data-style="futuro"] .preset-card:is(.blank, .add) { background: transparent; box-shadow: none; }
+
+/* ---- Cuadro de texto: borde de luz; mientras Claude trabaja, un haz lo recorre ---- */
+[data-style="futuro"] #composer {
+  border: 1px solid transparent; border-radius: 20px;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(115deg, color-mix(in srgb, var(--accent) 55%, var(--border-strong)), var(--border-strong) 28%, var(--border-strong) 72%, color-mix(in srgb, var(--cool) 50%, var(--border-strong))) border-box;
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow);
+}
+[data-style="futuro"] #composer:focus-within {
+  border-color: transparent;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(115deg, var(--accent), color-mix(in srgb, var(--accent) 35%, var(--border-strong)) 40%, color-mix(in srgb, var(--cool) 35%, var(--border-strong)) 65%, var(--cool)) border-box;
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow), 0 0 34px -10px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.beam { display: none; }
+[data-style="futuro"] #stage.is-working .beam { display: block; position: absolute; left: 20px; right: 20px; top: -1px; height: 2px; overflow: hidden; pointer-events: none; }
+.beam::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 34%; background: linear-gradient(90deg, transparent, var(--accent), var(--text), transparent); animation: beam 2.4s cubic-bezier(.45, 0, .55, 1) infinite; will-change: transform; }
+@keyframes beam { from { transform: translateX(-100%); } to { transform: translateX(295%); } }
+[data-style="futuro"] .chip { border-radius: 10px; }
+
+/* ---- Conversación ---- */
+[data-style="futuro"] .bubble {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--user-bubble) 92%, var(--accent)), var(--user-bubble) 60%);
+  border: 1px solid var(--border); border-radius: 18px 18px 5px 18px; box-shadow: inset 0 1px 0 var(--sheen);
+}
+[data-style="futuro"] .toolgroup { background: color-mix(in srgb, var(--surface) 62%, transparent); border-radius: 14px; box-shadow: inset 0 1px 0 var(--sheen); }
+[data-style="futuro"] .toolgroup > summary { border-radius: 14px; }
+[data-style="futuro"] .toolgroup[open] > summary { border-radius: 14px 14px 0 0; }
+[data-style="futuro"] .toolgroup > summary:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
+[data-style="futuro"] .prompt-card {
+  border: 1px solid transparent; border-radius: 18px;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(160deg, var(--accent), color-mix(in srgb, var(--accent) 25%, var(--border-strong)) 45%, var(--border-strong)) border-box;
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow), 0 0 44px -14px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+[data-style="futuro"] .tl-mark.on::before { box-shadow: 0 0 8px var(--accent); }
+
+/* ---- Menús, paneles y diálogos ---- */
+[data-style="futuro"] :is(.popover, #attn-panel, #tl-list) {
+  background: color-mix(in srgb, var(--surface) 84%, transparent); backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-lg);
+}
+[data-style="futuro"] dialog { border-radius: 20px; box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-lg); }
+[data-style="futuro"] #palette { background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(26px) saturate(1.5); }
+[data-style="futuro"] .pal-item.sel { background: linear-gradient(90deg, var(--accent-soft), color-mix(in srgb, var(--raised) 70%, transparent) 55%); }
+[data-style="futuro"] .settings-nav .active { background: linear-gradient(90deg, var(--accent-soft), color-mix(in srgb, var(--raised) 70%, transparent) 60%); }
+[data-style="futuro"] #attn-panel:focus-visible { outline: none; }
+[data-style="futuro"] dialog::backdrop { background: color-mix(in srgb, var(--titlebar) 62%, transparent); backdrop-filter: blur(6px); }
+
+/* ---- Botones ---- */
+[data-style="futuro"] .btn { border-radius: 10px; }
+[data-style="futuro"] .btn.primary {
+  background: linear-gradient(color-mix(in oklab, var(--accent) 90%, white), var(--accent)); color: var(--on-accent); border-color: transparent; font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25), 0 6px 20px -8px var(--accent);
+}
+[data-style="futuro"] .btn.primary:hover { background: var(--accent-hover); }
+
+@media (prefers-reduced-motion: reduce) { .beam::after { animation: none; width: 100%; opacity: .6; } }
+.reduce-motion .beam::after { width: 100%; opacity: .6; }

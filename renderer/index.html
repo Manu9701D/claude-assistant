@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-style="futuro">
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:;">
@@ -14,7 +14,9 @@
   <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
   <link rel="stylesheet" href="terminal.css">
   <link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="ideas.css">
   <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="futuro.css">
 </head>
 <body>
   <header id="titlebar" class="drag">
@@ -34,6 +36,9 @@
     <button id="context" class="ctx-chip no-drag" hidden></button>
     <button id="account" class="account-chip no-drag" hidden title="Cuenta de Claude · clic para cambiar"></button>
     <button id="usage" class="usage no-drag" hidden title="Uso del plan"></button>
+    <button id="attn" class="tb-btn no-drag" title="Centro de atención (Ctrl+J)">
+      <svg viewBox="0 0 20 20"><path d="M10 3.2a4.6 4.6 0 0 0-4.6 4.6c0 4-1.6 5.2-1.6 5.2h12.4s-1.6-1.2-1.6-5.2A4.6 4.6 0 0 0 10 3.2zM8.4 15.8a1.8 1.8 0 0 0 3.2 0"/></svg><span class="attn-n"></span>
+    </button>
     <button id="panel-toggle" class="tb-btn no-drag" title="Panel de documentos de la conversación (Ctrl+Shift+F)">
       <svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M12.5 3.5v13"/></svg>
     </button>
@@ -84,6 +89,8 @@
         <div id="prompts"></div>
       </section>
 
+      <nav id="timeline" hidden aria-label="Línea de tiempo de la conversación"><div id="tl-marks" aria-hidden="true"></div><div id="tl-list"></div></nav>
+
       <div id="welcome">
         <div class="welcome-spark" data-spark></div>
         <h2 id="greeting">Hola</h2>
@@ -97,6 +104,7 @@
         <div id="tasks"></div>
         <div id="queue"></div>
         <form id="composer">
+          <i class="beam" aria-hidden="true"></i>
           <div id="ac" class="ac" hidden></div>
           <div id="attachments"></div>
           <textarea id="input" rows="1" placeholder="¿En qué te puedo ayudar?" spellcheck="true"></textarea>
@@ -305,6 +313,23 @@
       <div class="bgt-body" id="bg-body" tabindex="-1"></div>
       <footer class="bgt-hint" id="bg-hint"></footer>
     </form>
+  </dialog>
+
+  <div id="attn-panel" hidden role="dialog" aria-labelledby="attn-heading" tabindex="-1">
+    <header><h2 id="attn-heading">Centro de atención</h2><button type="button" class="icon-btn sm" id="attn-close" title="Cerrar (Esc)" aria-label="Cerrar"><svg viewBox="0 0 20 20"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></svg></button></header>
+    <div class="attn-scroll"><div id="attn-cards"></div><div id="attn-rest"></div><div id="attn-empty">Nada te espera. Aquí sale lo que necesite tu respuesta en cualquier pestaña.</div></div>
+  </div>
+  <div id="split-bar" title="Arrastra para repartir la ventana · doble clic: a medias"></div>
+  <div id="split-zone" hidden>Suelta para abrirla al lado</div>
+
+  <dialog id="palette" aria-label="Buscar en todo">
+    <div class="pal">
+      <div class="pal-search"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 3.5 3.5"/></svg>
+        <input id="pal-input" type="text" placeholder="Busca un preset, una conversación, una acción o un archivo" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list"></div>
+      <div id="pal-kinds"></div>
+      <div id="pal-list" role="listbox"></div>
+      <div class="pal-foot"><span>↑↓ elegir</span><span>Enter abrir</span><span id="pal-beside" hidden>Ctrl+Enter abrir al lado</span><span>Tab filtrar</span></div>
+    </div>
   </dialog>
 
   <dialog id="history-dialog" aria-labelledby="hist-heading">
@@ -580,6 +605,13 @@
         <section data-panel="look">
           <h3>Apariencia</h3>
           <div class="look-preview">Así se verán las respuestas de Claude, con <code>código en línea</code> y párrafos con su interlineado.</div>
+          <div class="field">
+            <span class="field-label">Estilo</span>
+            <div class="palettes styles">
+              <label><input type="radio" name="lookStyle" value="futuro"><span>Futurista</span></label>
+              <label><input type="radio" name="lookStyle" value="clasico"><span>Clásico</span></label>
+            </div>
+          </div>
           <div class="field">
             <span class="field-label">Colores</span>
             <div class="palettes">
@@ -881,6 +913,10 @@
   <script src="spark.js"></script>
   <script src="dialog.js"></script>
   <script src="terminal.js"></script>
+  <script src="pure.js"></script>
+  <script src="attention.js"></script>
+  <script src="palette.js"></script>
+  <script src="timeline.js"></script>
   <script src="editor.js"></script>
   <script src="app.js"></script>
 </body>

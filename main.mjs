@@ -111,6 +111,7 @@ const DEFAULTS = {
   notify: { done: true, ask: true, scheduled: true, sound: true }, // avisos del sistema por tipo (terminado, preguntas y permisos, tareas programadas) y con sonido
   schedules: [],           // tareas programadas (ver schedules.mjs)
   blankBare: true,         // pestañas en blanco (sin preset, para dudas generales): sin conectores MCP ni plugins
+  splitAt: 0.5,            // parte de la ventana que queda a la izquierda al dividirla (se arrastra)
   autoPreview: true,       // los documentos que Claude crea o cambia (Word, Excel, PDF, HTML…) se abren solos en el panel lateral
   ext: {},                 // conectores, skills y plugins apagados en todas las pestañas: { mcp|skills|plugins: { nombre: false } } (ver extOff)
 };
@@ -240,6 +241,11 @@ const TITLEBAR = {
   light: { color: '#ebe9e0', symbolColor: '#3d3d3a', height: 44 },
   dark: { color: '#1b1a19', symbolColor: '#c2c0b6', height: 44 },
 };
+// Los del estilo futurista (--titlebar en renderer/futuro.css), que es el de por defecto
+const TITLEBAR_FUTURO = {
+  light: { color: '#e6e9ee', symbolColor: '#323846', height: 44 },
+  dark: { color: '#0a0c10', symbolColor: '#cfd6e3', height: 44 },
+};
 const currentScheme = () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
 
 // Ventanas marcadas con el color de su cuenta (como los perfiles de Chrome): la barra de título se tiñe
@@ -249,7 +255,7 @@ const TINT = { light: 0.16, dark: 0.2 };
 const mixHex = (a, b, t) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
 function titlebarFor(w) {
   const scheme = currentScheme();
-  const t = TITLEBAR[scheme];
+  const t = (config.appearance?.style === 'clasico' ? TITLEBAR : TITLEBAR_FUTURO)[scheme];
   const c = winTint.get(w);
   return c ? { ...t, color: mixHex(t.color, c, TINT[scheme]) } : t;
 }
@@ -276,7 +282,7 @@ function onceReadyToShow(w, fn) {
 
 function createWindow(bounds) {
   nativeTheme.themeSource = config.theme || 'system';
-  const t = TITLEBAR[currentScheme()];
+  const t = titlebarFor(null);
   const w = new BrowserWindow({
     width: 1180,
     height: 800,
@@ -321,7 +327,7 @@ function createWindow(bounds) {
       appWins.delete(w); // desde aquí ya no recibe nada
     });
   }
-  w.on('closed', () => { appWins.delete(w); winTabs.delete(w); winAccount.delete(w); winTint.delete(w); });
+  w.on('closed', () => { appWins.delete(w); winTabs.delete(w); winAccount.delete(w); winTint.delete(w); shareWaiting(); });
   // Enlaces externos al navegador, nunca dentro de la app
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -350,7 +356,7 @@ class Pane extends EventEmitter {
     host.pane = this;
     host.contentView.addChildView(this.view);
     this.layout = () => this.place();
-    this.onHostLoad = () => post(host, 'ui:split', { fraction: SPLIT });
+    this.onHostLoad = () => post(host, 'ui:split', { fraction: splitAt() });
     // Al cerrar su ventana (la principal no se cierra, se oculta), antes que el de la ventana
     this.onHostClose = () => { if (host !== win) this.close(); };
     host.on('resize', this.layout);
@@ -365,7 +371,7 @@ class Pane extends EventEmitter {
   }
   place() {
     const [width, height] = this.host.getContentSize();
-    const x = Math.round(width * SPLIT);
+    const x = Math.round(width * splitAt());
     this.view.setBounds({ x, y: 0, width: width - x, height });
   }
   close() {
@@ -417,17 +423,20 @@ class Pane extends EventEmitter {
   setIcon() {}
   setAppDetails() {}
 }
-const SPLIT = 0.5; // parte de la ventana que queda a la izquierda
+// Parte de la ventana que queda a la izquierda; ninguna mitad baja de un cuarto
+const splitAt = () => Math.min(0.75, Math.max(0.25, Number(config.splitAt) || 0.5));
+// La otra mitad de la misma ventana, si está dividida
+const otherHalf = (w) => { const o = w.host || w.pane; return alive(o) ? o : null; };
 // Zona de una ventana en pantalla: si está dividida, solo su mitad izquierda
 function areaOf(w) {
   const b = w.getContentBounds();
-  return w.pane && !w.pane.isDestroyed() ? { ...b, width: Math.round(b.width * SPLIT) } : b;
+  return w.pane && !w.pane.isDestroyed() ? { ...b, width: Math.round(b.width * splitAt()) } : b;
 }
 function splitPane(host) {
   const p = new Pane(host);
   appWins.add(p);
   if (accountOfWin(host)) winAccount.set(p, accountOfWin(host));
-  p.on('closed', () => { winTabs.delete(p); winAccount.delete(p); winTint.delete(p); });
+  p.on('closed', () => { winTabs.delete(p); winAccount.delete(p); winTint.delete(p); shareWaiting(); });
   return p;
 }
 
@@ -1019,7 +1028,8 @@ function restartApp() {
   });
   const update = readJson(UPDATE_FILE, null);
   // También la cuenta de la ventana principal: si no, al volver mostraría la activa mientras sus pestañas siguen con otra
-  writeJson(RESTORE_FILE, { at: Date.now(), active: tabActive, updated: !!update, account: accountOfWin(win), tabs });
+  const half = win.pane && winTabs.get(win.pane);
+  writeJson(RESTORE_FILE, { at: Date.now(), active: tabActive, half: half?.order?.length ? half : null, updated: !!update, account: accountOfWin(win), tabs });
   const args = process.argv.slice(1).filter((a) => !['--restore', '--hidden', '--original'].includes(a) && !a.startsWith('--account='));
   // Las copias para otros no traen tools/ (ni watchdog): como fuera de Windows
   const watchdog = path.join(__dirname, 'tools', 'watchdog.cjs');
@@ -1079,7 +1089,7 @@ ipcMain.handle('tabs:boot', (e) => {
   if (w !== win) {
     const ids = [...owner].filter(([, o]) => o === w).map(([id]) => id);
     const sorted = [...tabOrder.filter((id) => ids.includes(id)), ...ids.filter((id) => !tabOrder.includes(id))];
-    return { convs: sorted.map((id) => terminals.get(id)).filter(Boolean), active: tabActive || sorted[0], secondary: true };
+    return { convs: sorted.map((id) => terminals.get(id)).filter(Boolean), active: tabActive || sorted[0], secondary: true, drafts: sorted.map((id) => [id, takeDraft(id)]).filter(([, d]) => d) };
   }
   writeJson(READY_FILE, { at: Date.now(), pid: process.pid });
   fs.rmSync(UPDATE_FILE, { force: true });
@@ -1088,13 +1098,20 @@ ipcMain.handle('tabs:boot', (e) => {
   let convs = [];
   let active = tabActive;
   if (restoreData) {
+    // Si estaba dividida, la mitad derecha vuelve con las suyas (sin dejar la izquierda vacía por ello)
+    const half = restoreData.half?.order?.filter((id) => restoreData.tabs?.some((t) => t.conv.id === id)) || [];
+    const pane = half.length && !w.pane ? splitPane(w) : null;
     for (const t of restoreData.tabs || []) {
       // Todas vuelven a esta ventana, y con su cuenta (también las que venían de otra ventana)
       const restore = { ...t.conv, account: accountOfWin(w) };
       // Las de antes del modo terminal (SDK) se retoman también en la terminal
       if (!t.terminal) Object.assign(restore, { resume: !!t.conv.sessionId, messages: [], prompts: [], queue: [], tasks: [] });
-      try { convs.push(createTerminalTab({ id: t.conv.id, presetId: t.presetId, restore })); } catch {}
+      try {
+        const conv = createTerminalTab({ id: t.conv.id, presetId: t.presetId, restore });
+        if (pane && half.includes(conv.id)) owner.set(conv.id, pane); else convs.push(conv);
+      } catch {}
     }
+    if (pane) winTabs.set(pane, { order: half, active: restoreData.half.active });
     active = restoreData.active;
     if (!note && restoreData.updated) note = { applied: true };
     restoreData = null;
@@ -1731,9 +1748,13 @@ const TAB_GRAB = { x: 170, y: 22 }; // dónde queda el cursor respecto a la vent
 // Wayland no da la posición del puntero ni la de las ventanas (getCursorScreenPoint devuelve 0,0): la interfaz
 // dice si se soltó en su barra, y la ventana que recibe una pestaña ajena avisa aquí de dónde cayó
 let tabDropHere = null;
+// Lo que había a medio escribir en una pestaña viaja con ella a su nueva ventana (la recoge ui:take-tab o tabs:boot)
+const tabDrafts = new Map();
+const takeDraft = (id) => { const d = tabDrafts.get(id); tabDrafts.delete(id); return d; };
 ipcMain.on('tab:dropped-here', (e, { x, strip } = {}) => { tabDropHere = { w: senderWin(e), x, strip, t: Date.now() }; });
-ipcMain.handle('tab:drop', async (e, id, { alone, at, over } = {}) => {
+ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
   const from = senderWin(e);
+  const half = otherHalf(from); // la otra mitad la acepta en cualquier parte, no solo en su barra
   const conv = id ? terminals.get(id) : null;
   if (id && !conv) return null;
   let target, x;
@@ -1742,7 +1763,7 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over } = {}) => {
     if (!tabDropHere) await new Promise((r) => setTimeout(r, 200)); // el aviso de la otra ventana puede llegar después
     const d = tabDropHere;
     tabDropHere = null;
-    if (d && d.strip && d.w !== from && alive(d.w) && Date.now() - d.t < 3000) { target = d.w; x = d.x; }
+    if (d && (d.strip || d.w === half) && d.w !== from && alive(d.w) && Date.now() - d.t < 3000) { target = d.w; if (d.strip) x = d.x; }
     else if (alone && !from.host) return null; // mover la ventana: en Wayland lo hace el compositor, no la app
   }
   const p = at || (WAYLAND ? { x: 0, y: 0 } : screen.getCursorScreenPoint()); // at: solo para probarlo por CDP
@@ -1754,6 +1775,7 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over } = {}) => {
     if (inside(from, true)) return null; // dentro de su barra: solo se reordena
     target = [...appWins].find((w) => w !== from && alive(w) && w.isVisible() && !w.isMinimized() && inside(w, true));
     x = target && p.x - target.getContentBounds().x;
+    if (!target && half && inside(half)) target = half;
   }
   if (target) {
     // A una ventana con otra cuenta: se pregunta allí; si no se acepta, la pestaña se queda donde estaba
@@ -1766,13 +1788,14 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over } = {}) => {
       owner.set(id, target);
       setTabAccount(id, acc); // después de cambiarla de ventana: la vuelve a abrir la de destino
     }
-    post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x });
+    post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x, draft });
     target.focus();
   } else if (alone && !from.host) {
     from.setPosition(p.x - TAB_GRAB.x, p.y - TAB_GRAB.y);
     return null;
   } else {
     const [width, height] = hostOf(from).getSize();
+    if (id && draft) tabDrafts.set(id, draft);
     const nw = createWindow(WAYLAND && !at ? { width, height } : { x: p.x - TAB_GRAB.x, y: p.y - TAB_GRAB.y, width, height }); // en Wayland la coloca el compositor
     if (accountOfWin(from)) winAccount.set(nw, accountOfWin(from)); // con la misma cuenta
     if (conv) {
@@ -1801,11 +1824,41 @@ function tileWindows(ws, area) {
 }
 // id: pestaña que pasa a la ventana nueva (sin él, la nueva empieza con el selector de presets).
 // account: cuenta de la ventana nueva (undefined: la de la ventana de origen; null: la de Claude Code)
-ipcMain.handle('win:split', (e, { id, account } = {}) => {
+// La raya que separa las mitades: se arrastra desde la interfaz de la izquierda
+ipcMain.on('split:set', (e, fraction, done) => {
+  const host = hostOf(senderWin(e));
+  if (!host.pane || !Number.isFinite(fraction)) return;
+  config.splitAt = fraction;
+  config.splitAt = splitAt();
+  for (const w of appWins) if (w.host) { w.place(); post(w.host, 'ui:split', { fraction: config.splitAt }); }
+  if (done) saveConfig();
+});
+// Juntar las mitades: la de la derecha devuelve sus pestañas (con sus borradores) y se cierra
+ipcMain.on('split:join', (e) => { const { pane } = hostOf(senderWin(e)); if (pane) post(pane, 'ui:join'); });
+
+// Centro de atención: cada interfaz dice qué pestañas suyas esperan respuesta y las demás lo enseñan
+const waitingIn = new Map(); // ventana -> [{ id, title, what }]
+function shareWaiting() {
+  for (const w of waitingIn.keys()) if (!appWins.has(w)) waitingIn.delete(w);
+  for (const w of appWins) post(w, 'attn:others', [...waitingIn].filter(([o]) => o !== w).flatMap(([o, l]) => l.map((x) => ({ ...x, half: o === otherHalf(w) }))));
+}
+ipcMain.on('attn:mine', (e, list) => { waitingIn.set(senderWin(e), list); shareWaiting(); });
+ipcMain.on('attn:go', (_e, id) => { if (!convOf(id)) return; const w = winOf(id); showWindow(w); post(w, 'ui:open-tab', { convId: id }); });
+
+ipcMain.handle('win:split', (e, { id, account, draft } = {}) => {
   const from = senderWin(e);
   const acc = account === undefined ? accountOfWin(from) : account;
   // Con la misma cuenta, la ventana se parte en dos (si no lo está ya)
   const host = hostOf(from);
+  if (id && draft) tabDrafts.set(id, draft);
+  // Ya dividida: la pestaña pasa a la otra mitad
+  const half = id && convOf(id) && sameAccount(acc, accountOfWin(host)) && otherHalf(from);
+  if (half) {
+    owner.set(id, half);
+    post(half, 'ui:take-tab', { conv: convOf(id), draft: takeDraft(id) });
+    half.focus();
+    return 'moved';
+  }
   if (sameAccount(acc, accountOfWin(host)) && !host.pane) {
     const p = splitPane(host);
     if (id && convOf(id)) {
