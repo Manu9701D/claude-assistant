@@ -698,10 +698,20 @@ function userPlugins() {
 }
 
 // Opciones de las sondas del SDK (getProbe): sesiones sin mensajes que no gastan tokens
+// Las sondas usan el mismo Claude Code que las pestañas: así /model ofrece sus modelos y no los del SDK
+let probeExe = null;
 function probeOptions() {
-  const options = { env: buildEnv(), settingSources: ['user', 'project', 'local'] };
-  if (config.claudePath) options.pathToClaudeCodeExecutable = config.claudePath;
-  return options;
+  probeExe = terminalClaude(config.claudePath, __dirname);
+  return { env: buildEnv(), settingSources: ['user', 'project', 'local'], pathToClaudeCodeExecutable: probeExe };
+}
+// Claude Code se ha actualizado (o ha aparecido una instalación más nueva) con la app abierta:
+// modelos, comandos y ventanas de contexto se vuelven a pedir al nuevo
+function claudeChanged(file) {
+  if (!probeExe || file === probeExe) return;
+  probeExe = file;
+  closeProbes();
+  ctxCache.clear();
+  loadMeta().then(() => refreshUsage());
 }
 
 function sessionEvent(event, payload) {
@@ -865,6 +875,7 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   for (const k of ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN']) delete env[k];
   const cwd = fs.existsSync(conv.cwd) ? conv.cwd : HOME;
   const file = terminalClaude(config.claudePath, __dirname);
+  claudeChanged(file);
   return { ...(jobs.wrap ? jobs.wrap(conv.id, file, args) : { file, args }), cwd, env };
 }
 
@@ -2053,6 +2064,21 @@ app.on('web-contents-created', (_e, wc) => {
   });
   wc.on('did-attach-webview', (_ev, guest) => {
     if (guest.session === session.fromPartition(BROWSER_PARTITION)) { browser.guestCreated(guest); return; }
+    // Ctrl + rueda (o pellizco) y Ctrl++/-/0 dentro del documento: lo amplía el panel (applyArtZoom en app.js)
+    const zoom = (step) => { if (!wc.isDestroyed()) wc.send('art:zoom', { wcId: guest.id, step }); };
+    // (un paso cada 60 ms: un panel táctil, o una sola muesca a veces, lo pide varias veces seguidas)
+    let wheelAt = 0;
+    guest.on('zoom-changed', (_e, dir) => {
+      const now = Date.now();
+      if (now - wheelAt < 60) return;
+      wheelAt = now;
+      zoom(dir === 'in' ? 1 : -1);
+    });
+    guest.on('before-input-event', (ev, input) => {
+      if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !/^[-+=0]$/.test(input.key)) return;
+      ev.preventDefault();
+      zoom(input.key === '0' ? 0 : input.key === '-' ? -1 : 1);
+    });
     const outside = (url) => { if (/^https?:/.test(url)) shell.openExternal(url); };
     guest.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
     guest.on('will-navigate', (ev, url) => { if (!url.startsWith('data:') && !LOCAL_URL.test(url)) { ev.preventDefault(); outside(url); } });

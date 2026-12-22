@@ -152,6 +152,11 @@
       <span class="art-vers branch-nav" hidden></span>
       <span class="art-status"></span>
       <div class="artifact-tabs" role="tablist"></div>
+      <span class="art-zoom branch-nav" hidden>
+        <button type="button" class="icon-btn xs" data-art="zoom" data-step="-1" title="Alejar (Ctrl+-)">−</button>
+        <button type="button" class="art-zoom-val" data-art="zoom0" title="Tamaño original (Ctrl+0)">100 %</button>
+        <button type="button" class="icon-btn xs" data-art="zoom" data-step="1" title="Acercar (Ctrl++ o Ctrl + rueda)">+</button>
+      </span>
       <span class="art-actions">
         <button type="button" class="icon-btn sm" data-art="copy" title="Copiar"></button>
         <button type="button" class="icon-btn sm" data-art="save" title="Descargar"></button>
@@ -230,6 +235,7 @@
           <div class="field" style="flex:1">
             <span class="field-label">Modelo</span>
             <select name="model" id="pe-model"></select>
+            <span class="field-help warn" id="pe-model-note"></span>
           </div>
           <div class="field" style="flex:1">
             <span class="field-label">Effort</span>
@@ -714,7 +720,8 @@
           <div class="field">
             <span class="field-label">Modelo por defecto para pestañas nuevas</span>
             <select name="model" id="cfg-model"></select>
-            <span class="field-help">En cada pestaña puedes cambiarlo desde el cuadro de texto o con <code>/model</code>.</span>
+            <span class="field-help">En cada pestaña puedes cambiarlo desde el cuadro de texto o con <code>/model</code>. Las opciones «siempre la más reciente» pasan solas al modelo nuevo cuando sale.</span>
+            <span class="field-help warn" id="cfg-model-note"></span>
           </div>
           <div class="field">
             <span class="field-label">Esfuerzo de razonamiento</span>

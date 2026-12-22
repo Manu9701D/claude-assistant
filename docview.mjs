@@ -722,12 +722,11 @@ document.querySelector('.pbar').addEventListener('click', (e) => {
   if (b.dataset.z) { if (b.dataset.z === '+') viewer.increaseScale(); else viewer.decreaseScale(); return; }
   try { viewer.annotationEditorMode = { mode: +b.dataset.m }; } catch { document.querySelector('.tools').hidden = true; }
 });
-document.addEventListener('keydown', (e) => {
-  if (!viewer || !(e.ctrlKey || e.metaKey)) return;
-  if (e.key === '+' || e.key === '=') { e.preventDefault(); viewer.increaseScale(); }
-  else if (e.key === '-') { e.preventDefault(); viewer.decreaseScale(); }
-  else if (e.key === '0') { e.preventDefault(); viewer.currentScaleValue = 'page-width'; }
-});
+// Ctrl++/-/0 y Ctrl + rueda: los recoge la app (main.mjs) y llama aquí
+window.__zoom = (step) => {
+  if (!viewer) return;
+  if (step > 0) viewer.increaseScale(); else if (step < 0) viewer.decreaseScale(); else viewer.currentScaleValue = 'page-width';
+};
 fmt.collect = async () => ({ type: 'application/pdf', body: await doc.saveDocument() });
 fmt.saved = () => doc.annotationStorage.resetModified();`;
   return page(path.basename(file), body, { css: PDF_CSS, script, nonce: nonceOf(), pdf: true, edit: true, head: `<link rel="stylesheet" href="${base}web/pdf_viewer.css">` });

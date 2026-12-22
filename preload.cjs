@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('api', {
   onOpenTab: on('ui:open-tab'),
   onArtUrl: on('ui:art-url'),
   onBrowserOpen: on('ui:browser-open'),
+  onArtZoom: on('art:zoom'),
   browserAttach: (convId, wcId) => ipcRenderer.send('browser:attach', convId, wcId),
   onPreviewChanged: on('preview:changed'),
   onAdoptTab: on('ui:adopt-tab'),

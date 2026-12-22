@@ -304,6 +304,9 @@ artEl.querySelector('[data-art="quick"]').innerHTML = I.plus;
 artEmpty.querySelector('.art-empty-ico').innerHTML = I.file;
 artEmpty.querySelector('.sub').textContent = `${K('Ctrl+P')} para abrir un archivo`;
 artEl.querySelector('[data-art="quick"]').title = `Abrir un archivo (${K('Ctrl+P')})`;
+artHead.querySelector('.art-zoom [data-step="-1"]').title = `Alejar (${K('Ctrl+-')})`;
+artHead.querySelector('.art-zoom [data-step="1"]').title = `Acercar (${K('Ctrl++')} o ${IS_MAC ? 'pellizcando' : 'Ctrl + rueda'})`;
+artHead.querySelector('[data-art="zoom0"]').title = `Tamaño original (${K('Ctrl+0')})`;
 try { const w = Number(localStorage.getItem('artifactW')); if (w) artEl.style.width = `${w}px`; } catch {}
 
 function panelOf(convId) {
@@ -579,6 +582,7 @@ function renderBody(it) {
   if (!it.panes[tab]) {
     const pane = document.createElement('div');
     pane.className = `art-pane pane-${tab}`;
+    if (tab === 'view') pane.tabIndex = -1; // con el foco aquí, Ctrl++/-/0 amplía el documento
     it.panes[tab] = pane;
     it.body.append(pane);
     fillPane(it, tab, pane);
@@ -607,6 +611,7 @@ function fillPane(it, tab, pane) {
       const wv = document.createElement('webview');
       wv.setAttribute('partition', 'vista-previa');
       wv.setAttribute('src', url);
+      wv.addEventListener('dom-ready', () => applyArtZoom(it));
       it.wv = wv;
       pane.replaceChildren(wv);
     }).catch(() => { pane.innerHTML = noteHtml(`No se ha podido abrir ${baseName(it.path)}`, it.path); });
@@ -628,6 +633,8 @@ function fillPane(it, tab, pane) {
     const wv = document.createElement('webview');
     wv.setAttribute('partition', 'vista-previa');
     wv.setAttribute('src', `data:text/html;charset=utf-8,${encodeURIComponent(text.slice(0, 1500000))}`);
+    wv.addEventListener('dom-ready', () => applyArtZoom(it));
+    it.wv = wv;
     pane.replaceChildren(wv);
   } else if (kind === 'markdown') {
     pane.innerHTML = `<div class="md">${md(text)}</div>`;
@@ -636,8 +643,98 @@ function fillPane(it, tab, pane) {
     it.img = d?.img;
     pane.innerHTML = d?.img ? `<img src="${d.img}" alt="${esc(it.title)}">`
       : d?.error ? `<div class="preview-error">No se ha podido dibujar: ${esc(d.error)}</div>` : loadingHtml('Dibujando…');
+    applyArtZoom(it);
   }
 }
+// ----- Zoom de la vista (documentos, imágenes, diagramas y HTML): botones de la cabecera, Ctrl + rueda,
+// Ctrl++/-/0 y, ampliado, arrastrar para moverse. Cada pestaña del panel guarda el suyo; el PDF usa el de pdf.js
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8];
+const isPdf = (it) => it.kind === 'file' && extOf(it.path) === 'pdf';
+const zoomable = (it) => it?.tab === 'view' && (it.kind === 'file' || it.kind === 'html' || ((it.kind === 'svg' || it.kind === 'mermaid') && !!it.img));
+// En la página: CSS zoom (por documento; el de Chromium se reparte entre las del mismo origen), manteniendo
+// el centro a la vista. En una imagen suelta, solo la imagen (100 % = ajustada al panel, como la abre Chromium)
+const guestZoom = (z) => `(() => {
+  const z = ${z}, d = document, img = d.contentType?.startsWith('image/') && d.images[0], el = img || d.documentElement;
+  const se = d.scrollingElement || d.documentElement, old = window.__caZoom || 1;
+  if (img && !window.__caPan) { // imagen ampliada: se arrastra para moverse (sin el clic de Chromium que la ajusta)
+    window.__caPan = true;
+    let p = null;
+    addEventListener('mousedown', (e) => { if (e.button || window.__caZoom <= 1) return; e.preventDefault(); p = { x: e.clientX, y: e.clientY, l: se.scrollLeft, t: se.scrollTop }; img.style.cursor = 'grabbing'; }, true);
+    addEventListener('mousemove', (e) => { if (p) { se.scrollLeft = p.l - (e.clientX - p.x); se.scrollTop = p.t - (e.clientY - p.y); } }, true);
+    addEventListener('mouseup', () => { if (p) img.style.cursor = 'grab'; p = null; }, true);
+    addEventListener('click', (e) => { if (window.__caZoom > 1) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  }
+  if (img) img.style.cursor = z > 1 ? 'grab' : '';
+  const cx = (se.scrollLeft + innerWidth / 2) / old, cy = (se.scrollTop + innerHeight / 2) / old;
+  el.style.zoom = z === 1 ? '' : z;
+  window.__caZoom = z;
+  se.scrollLeft = cx * z - innerWidth / 2; se.scrollTop = cy * z - innerHeight / 2;
+})()`;
+function applyArtZoom(it, at) {
+  const z = it.zoom || 1;
+  if (it.wv) { if (!isPdf(it)) it.wv.executeJavaScript(guestZoom(z)).catch(() => {}); }
+  else {
+    const pane = it.panes?.view;
+    const img = pane?.querySelector(':scope > img');
+    if (img) {
+      // 100 % = como se ve ajustada al panel; más, a partir de ese tamaño (y el punto bajo el ratón, quieto)
+      if (z === 1) { img.style.width = ''; img.style.maxWidth = ''; } else {
+        const r = img.getBoundingClientRect();
+        if (!r.width) { img.addEventListener('load', () => applyArtZoom(it), { once: true }); return; }
+        if (!it.zoomBase || !img.style.width) it.zoomBase = r.width;
+        const old = r.width / it.zoomBase;
+        const pr = pane.getBoundingClientRect();
+        const ax = at ? at.x - pr.left : pane.clientWidth / 2, ay = at ? at.y - pr.top : pane.clientHeight / 2;
+        const px = (pane.scrollLeft + ax - (r.left - pr.left + pane.scrollLeft)) / old, py = (pane.scrollTop + ay - (r.top - pr.top + pane.scrollTop)) / old;
+        img.style.maxWidth = 'none';
+        img.style.width = `${Math.round(it.zoomBase * z)}px`;
+        const n = img.getBoundingClientRect();
+        pane.scrollLeft += n.left - pr.left + px * z - ax;
+        pane.scrollTop += n.top - pr.top + py * z - ay;
+      }
+      pane.classList.toggle('zoomed', z > 1);
+    }
+  }
+  if (it === artifact) renderZoom();
+}
+function artZoomBy(it, step, at) {
+  if (isPdf(it)) { it.wv?.executeJavaScript(`window.__zoom?.(${step})`).catch(() => {}); return; }
+  const z = it.zoom || 1;
+  it.zoom = !step ? 1 : step > 0 ? ZOOM_STEPS.find((s) => s > z + 0.001) ?? z : ZOOM_STEPS.findLast((s) => s < z - 0.001) ?? z;
+  if (it.zoom !== z) applyArtZoom(it, at);
+}
+function renderZoom() {
+  const box = artHead.querySelector('.art-zoom');
+  const it = artifact;
+  box.hidden = !zoomable(it) || isPdf(it);
+  if (box.hidden) return;
+  const z = it.zoom || 1;
+  box.querySelector('[data-art="zoom0"]').textContent = `${Math.round(z * 100)} %`;
+  box.querySelector('[data-step="-1"]').disabled = z <= ZOOM_STEPS[0];
+  box.querySelector('[data-step="1"]').disabled = z >= ZOOM_STEPS.at(-1);
+}
+// La pestaña del panel cuyo contenido está bajo el ratón o con el foco (si se puede ampliar)
+const zoomHere = (el) => (el?.closest?.('#artifact .pane-view, #artifact .art-zoom') && zoomable(artifact) ? artifact : null);
+// Dentro de la página (webview), Ctrl + rueda y Ctrl++/-/0 los avisa main.mjs
+api.onArtZoom(({ wcId, step }) => {
+  for (const p of panels.values()) for (const it of p.items) {
+    let id = 0;
+    try { id = it.wv?.getWebContentsId(); } catch {}
+    if (id === wcId) { if (zoomable(it)) artZoomBy(it, step); return; }
+  }
+});
+// Ampliada una imagen o diagrama, se arrastra para moverse por ella
+artEl.addEventListener('pointerdown', (e) => {
+  const pane = e.target.closest('.pane-view.zoomed');
+  if (!pane || e.button !== 0) return;
+  e.preventDefault();
+  const x0 = e.clientX, y0 = e.clientY, l0 = pane.scrollLeft, t0 = pane.scrollTop;
+  pane.classList.add('dragging');
+  const move = (ev) => { pane.scrollLeft = l0 - (ev.clientX - x0); pane.scrollTop = t0 - (ev.clientY - y0); };
+  const up = () => { pane.classList.remove('dragging'); removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', up);
+});
 // ----- Navegador integrado (browser.mjs): cualquier web, con su sesión propia; Claude lo maneja con navegador_* -----
 const webItem = (url) => ({ kind: 'web', text: url || 'about:blank', title: ART.web[0], key: 'web', tab: 'view' });
 function openBrowser(convId = state.activeId, url) {
@@ -1063,6 +1160,7 @@ function renderHead() {
   artHead.querySelector('[data-art="folder"]').hidden = !file;
   artHead.querySelector('[data-art="copy"]').title = it.kind === 'url' || it.kind === 'web' ? 'Copiar la dirección' : file ? 'Copiar la ruta' : 'Copiar';
   artEl.querySelector('[data-art="wide"]').title = artEl.classList.contains('wide') ? 'Volver al chat' : 'Ampliar sobre el chat';
+  renderZoom();
 }
 artEl.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-art]');
@@ -1080,6 +1178,7 @@ artEl.addEventListener('click', async (e) => {
     return;
   }
   if (!it) return;
+  if (a === 'zoom' || a === 'zoom0') { artZoomBy(it, a === 'zoom0' ? 0 : Number(btn.dataset.step)); return; }
   if (a === 'ver') {
     const k = it.versions?.lastIndexOf(it.text) ?? -1;
     const next = it.versions?.[k + Number(btn.dataset.step)];
@@ -2832,6 +2931,20 @@ const effortBars = (n) => `<svg class="effort-bars" viewBox="0 0 20 20">${[0, 1,
   return `<rect x="${2 + i * 3.4}" y="${16.5 - h}" width="2.4" height="${h}" rx="1" class="${i < n ? 'on' : ''}${n === 5 ? ' max' : ''}"/>`;
 }).join('')}</svg>`;
 
+// En los selectores de Configuración y presets: los alias (opus, sonnet…) pasan solos al modelo nuevo
+// cuando sale; los ids (claude-opus-5-5) se quedan en esa versión
+function modelOptionLabel(m) {
+  return m.value.startsWith('claude-') ? m.displayName : `${m.displayName} · siempre la más reciente`;
+}
+// Aviso si el modelo elegido es una versión fija y ya hay otra más nueva de la misma familia
+function newerModelNote(v) {
+  const fam = v?.match(/^claude-([a-z]+)-/)?.[1];
+  const alias = fam && state.meta.models.find((m) => m.value === fam);
+  if (!alias || alias.resolvedModel === v) return '';
+  const cur = state.meta.models.find((m) => m.value === v)?.displayName || v;
+  return `${cur} es una versión fija y ya hay una más nueva: ${alias.displayName}. Elige «${modelOptionLabel(alias)}» para que cambie sola.`;
+}
+
 function currentModelInfo(c) {
   const v = c?.model || 'default';
   return state.meta.models.find((m) => m.value === v) || state.meta.models.find((m) => m.resolvedModel === v) || null;
@@ -3731,9 +3844,11 @@ async function openSettings(tab = 'general') {
   const cfg = await api.getConfig();
   // Modelo: los de Claude Code, como en /model (y el guardado, aunque ya no esté en la lista)
   const models = state.meta.models.filter((m) => m.value !== 'default');
-  $('#cfg-model').innerHTML = `<option value="">El de Claude Code</option>${models.map((m) => `<option value="${esc(m.value)}">${esc(m.displayName)}</option>`).join('')}`
+  $('#cfg-model').innerHTML = `<option value="">El de Claude Code</option>${models.map((m) => `<option value="${esc(m.value)}">${esc(modelOptionLabel(m))}</option>`).join('')}`
     + (cfg.model && !models.some((m) => m.value === cfg.model) ? `<option value="${esc(cfg.model)}">${esc(cfg.model.replace(/^claude-([a-z]+)-(\d+)-(\d+)$/, (_, n, a, b) => `${n[0].toUpperCase() + n.slice(1)} ${a}.${b} (${cfg.model})`))}</option>` : '');
+  form.model.onchange = () => { $('#cfg-model-note').textContent = newerModelNote(form.model.value); };
   for (const k of ['userName', 'model', 'compactWindow', 'systemPrompt', 'cwd', 'claudePath', 'hotkey']) form[k].value = cfg[k] ?? '';
+  form.model.onchange();
   if (!cfg.compactWindow) form.compactWindow.value = ''; // vacío: el máximo del modelo
   for (const k of ['theme', 'effort', 'permissionMode', 'authMode']) form[k].value = cfg[k] ?? '';
   form.autoStart.checked = !!cfg.autoStart;
@@ -4166,7 +4281,14 @@ function zoomBy(step) {
   clearTimeout(zoomSave);
   zoomSave = setTimeout(() => patchConfig({ appearance: state.config.appearance }), 500);
 }
-window.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1 : -1); } }, { passive: false, capture: true });
+let artWheelAt = 0;
+window.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  const it = zoomHere(e.target); // sobre un documento o imagen del panel, se amplía él (un paso cada 60 ms)
+  if (!it) zoomBy(e.deltaY < 0 ? 1 : -1);
+  else if (e.timeStamp - artWheelAt > 60) { artWheelAt = e.timeStamp; artZoomBy(it, e.deltaY < 0 ? 1 : -1, e); }
+}, { passive: false, capture: true });
 
 // ---------- Presets ----------
 const PRESET_COLORS = ['#c96442', '#3b6fd4', '#2f8a5b', '#c58a1e', '#8a6fd1', '#d14d72', '#2d9bb0', '#6b6a64'];
@@ -4265,9 +4387,11 @@ function openPresetEditor(preset) {
   pform.effort.value = p.effort || '';
   pform.permissionMode.value = p.permissionMode || '';
   const models = state.meta.models.filter((m) => m.value !== 'default');
-  $('#pe-model').innerHTML = `<option value="">El general</option>${models.map((m) => `<option value="${esc(m.value)}">${esc(m.displayName)}</option>`).join('')}`
+  $('#pe-model').innerHTML = `<option value="">El general</option>${models.map((m) => `<option value="${esc(m.value)}">${esc(modelOptionLabel(m))}</option>`).join('')}`
     + (p.model && !models.some((m) => m.value === p.model) ? `<option value="${esc(p.model)}">${esc(p.model)}</option>` : '');
   pform.model.value = p.model || '';
+  pform.model.onchange = () => { $('#pe-model-note').textContent = newerModelNote(pform.model.value); };
+  pform.model.onchange();
   renderPresetAccounts(p);
   $('#pe-delete').hidden = !preset;
   $('#pe-delete').textContent = 'Eliminar preset';
@@ -5207,9 +5331,12 @@ document.addEventListener('keydown', (e) => {
     if (id) activateTab(id);
   }
   else if (k === ',') { e.preventDefault(); openSettings(); }
-  else if (k === '+' || k === '=') { e.preventDefault(); zoomBy(1); }
-  else if (k === '-') { e.preventDefault(); zoomBy(-1); }
-  else if (k === '0') { e.preventDefault(); zoomBy(0); }
+  else if (k === '+' || k === '=' || k === '-' || k === '0') {
+    e.preventDefault();
+    const step = k === '0' ? 0 : k === '-' ? -1 : 1;
+    const it = zoomHere(document.activeElement); // con el foco en el panel, su documento
+    if (it) artZoomBy(it, step); else zoomBy(step);
+  }
   // En la vista de terminal, Ctrl+M es Enter para Claude Code (y el dictado escribe en el chat)
   else if (k === 'm' && !inTerm) { e.preventDefault(); toggleDictation(); }
 });

@@ -30,10 +30,11 @@ const CHROME_ASK_NOTE = 'Usa Claude in Chrome (el navegador) solo si el usuario 
 
 const MODELS = [
   { id: '', label: 'Por defecto (el del preset o el general)' },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-  { id: 'claude-fable-5-1', label: 'Fable 5.1' },
-  { id: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' },
+  // Alias: Claude Code los lleva al modelo más reciente de cada familia (no hay que tocarlos cuando sale uno)
+  { id: 'opus', label: 'Opus (el más reciente)' },
+  { id: 'sonnet', label: 'Sonnet (el más reciente)' },
+  { id: 'fable', label: 'Fable (el más reciente)' },
+  { id: 'haiku', label: 'Haiku (el más reciente)' },
 ];
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 

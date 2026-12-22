@@ -69,6 +69,10 @@
 .art-stat b { font-weight: 500; }
 .art-stat .add { color: var(--ok); }
 .art-stat .del { color: var(--err); }
+.art-zoom { display: flex; align-items: center; flex: none; margin: 0; }
+.art-zoom[hidden] { display: none; }
+.art-zoom-val { min-width: 46px; padding: 2px 4px; border-radius: 5px; font: 11.5px var(--sans); font-variant-numeric: tabular-nums; color: var(--muted); text-align: center; }
+.art-zoom-val:hover { background: var(--raised); color: var(--text); }
 .art-actions { display: flex; align-items: center; gap: 1px; flex: none; }
 
 /* Contenido */
@@ -76,6 +80,10 @@
 .artifact-body[hidden] { display: none !important; }
 .art-pane { position: absolute; inset: 0; overflow: auto; }
 .art-pane[hidden] { display: none; }
+.art-pane:focus { outline: none; }
+.pane-view.art-pane.zoomed { justify-content: safe center; cursor: grab; } /* imagen ampliada: se arrastra; sin perder el borde izquierdo */
+.pane-view.zoomed > img { flex: none; }
+.art-pane.zoomed.dragging { cursor: grabbing; user-select: none; }
 .pane-code, .pane-diff { overflow: hidden; background: var(--code-bg); }
 .is-html .pane-view { overflow: hidden; background: #fff; }
 .art-pane webview { display: flex; width: 100%; height: 100%; }

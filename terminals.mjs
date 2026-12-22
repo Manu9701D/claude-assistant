@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import pty from 'node-pty';
 
 const HOME = os.homedir();
@@ -28,16 +29,42 @@ function ensureSpawnHelper() {
   } catch {}
 }
 
-// El Claude Code de la terminal (el que se actualiza solo); si no está, el que trae el SDK
+// El Claude Code de la terminal: el configurado o, si no, la más nueva de las instalaciones que haya
+// (la nativa de ~/.local/bin, la de npm -g y la que trae el SDK), como hace `claude update`. Con dos
+// instalaciones, la que no se actualiza ya no deja la app con modelos viejos
+const versions = new Map(); // ruta -> { mtime, ver }
+function claudeVersion(file) {
+  let mtime;
+  try { mtime = fs.statSync(file).mtimeMs; } catch { return null; }
+  const hit = versions.get(file);
+  if (hit?.mtime === mtime) return hit.ver;
+  let ver = null;
+  try {
+    const out = execFileSync(file, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+    ver = out.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number) || null;
+  } catch {}
+  versions.set(file, { mtime, ver });
+  return ver;
+}
+const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
 export function terminalClaude(configured, appDir) {
+  if (configured && fs.existsSync(configured)) return configured;
   const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
-  const candidates = [
-    configured,
+  const npmBin = path.join('@anthropic-ai', 'claude-code', 'bin', exe);
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const candidates = [...new Set([
     path.join(HOME, '.local', 'bin', exe),
-    ...(process.env.PATH || '').split(path.delimiter).map((d) => path.join(d, exe)),
+    ...dirs.map((d) => path.join(d, exe)),
+    // npm -g: en Windows el `claude` del PATH es un script; el ejecutable está en su node_modules
+    ...dirs.flatMap((d) => [path.join(d, 'node_modules', npmBin), path.join(d, '..', 'lib', 'node_modules', npmBin)]),
     path.join(appDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, exe),
-  ];
-  return candidates.find((p) => p && fs.existsSync(p)) || exe;
+  ].map((p) => path.resolve(p)))].filter((p) => fs.existsSync(p));
+  let best = null, bestVer = null;
+  for (const p of candidates) {
+    const v = claudeVersion(p);
+    if (!best || (v && (!bestVer || newer(v, bestVer)))) { best = p; bestVer = v; }
+  }
+  return best || exe;
 }
 
 // ¿Hay transcripción de esa sesión? (para retomarla con --resume tras un reinicio)
