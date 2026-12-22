@@ -351,3 +351,47 @@ test('documentos que Claude crea o cambia: entran en conv.files para la vista pr
   tc.detach(id);
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
+
+test('un carácter partido entre dos lecturas no sale roto', async () => {
+  const { conv, file } = tab([user('Hola')]);
+  const line = Buffer.from(JSON.stringify(assistant([{ type: 'text', text: 'canción' }])) + '\n');
+  const cut = line.indexOf(0xc3) + 1; // en mitad de la «ó»
+  fs.appendFileSync(file, line.subarray(0, cut));
+  await sleep(900);
+  fs.appendFileSync(file, line.subarray(cut));
+  await until(() => conv.messages.at(-1)?.blocks?.some((b) => b.text === 'canción'));
+});
+
+test('con un diálogo de Claude Code en pantalla nada se teclea; al cerrarse, sale la cola', async () => {
+  const { id, conv } = tab();
+  tc.setBusy(id, false);
+  tc.dialog(id, true, true);
+  assert.ok(events.some(([ev, p]) => ev === 'prompt:new' && p.convId === id && p.kind === 'screen'));
+  typed.length = 0;
+  tc.send(id, { text: 'mensaje' });
+  await sleep(900);
+  assert.equal(typed.length, 0);
+  assert.equal(conv.queue.length, 1);
+  tc.dialog(id, false);
+  await until(() => typed.some(([, d]) => d.includes('mensaje')));
+});
+
+test('si el proceso se cierra, lo que esperaba en la cola no se pierde', () => {
+  const { id, conv } = tab();
+  tc.send(id, { text: 'pendiente' });
+  tc.stop(id);
+  assert.deepEqual(conv.queue.map((m) => [m.text, m.sent]), [['pendiente', false]]);
+});
+
+test('/model de un selector y un mensaje a la vez: cada uno en su línea', async () => {
+  const { id } = tab();
+  typed.length = 0;
+  tc.command(id, '/model opus');
+  const last = tc.command(id, '/model haiku');
+  tc.send(id, { text: 'Hola' });
+  tc.setBusy(id, false);
+  assert.equal(await last, true);
+  await until(() => typed.filter(([t, d]) => t === id && d === '\r').length === 2, 5000);
+  assert.deepEqual(typed.filter(([t]) => t === id).map(([, d]) => d), ['/model haiku', '\r', '\x1b[200~Hola\x1b[201~', '\r']);
+  tc.detach(id);
+});

@@ -48,6 +48,8 @@ if (!IS_WIN) {
   if (IS_MAC && !/utf-?8/i.test(process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || '')) process.env.LANG = 'es_ES.UTF-8';
 }
 // Linux con Wayland: los atajos globales pasan por el portal del escritorio
+// Con la ventana oculta o tapada unos minutos, Chromium deja los temporizadores en uno por minuto
+app.commandLine.appendSwitch('disable-features', 'IntensiveWakeUpThrottling');
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'GlobalShortcutsPortal');
 
 if (!app.requestSingleInstanceLock()) {
@@ -727,7 +729,7 @@ function sessionEvent(event, payload) {
     logUsage({ kind: 'turn', ...payload });
     return;
   } else if (event === 'prompt:new') {
-    const what = { question: 'tiene una pregunta', plan: 'tiene un plan listo', permission: 'necesita tu permiso' }[payload.kind];
+    const what = { question: 'tiene una pregunta', plan: 'tiene un plan listo', permission: 'necesita tu permiso', screen: 'Code pregunta algo' }[payload.kind];
     if (!assist.owns(payload.convId)) notify('ask', `Claude ${what}`, payload.title, payload.convId);
   } else if (event === 'meta:commands') {
     meta.commands = payload.commands;
@@ -786,7 +788,7 @@ function ctxLimits(conv) {
 // Pestañas trabajando de verdad (o con mensajes en cola), para el aviso de reinicio. No cuentan la que lo
 // pide (la conversación que lanza tools/apply.cjs, que acaba sola al momento) ni las que solo esperan una
 // respuesta del usuario: no acabarían nunca. Los procesos en segundo plano tampoco: no acaban solos
-const busyTabs = (except) => terminals.list().filter((c) => c.id !== except && (c.busy || c.queue?.length) && !c.prompts?.length);
+const busyTabs = (except) => terminals.list().filter((c) => c.id !== except && (c.busy || (c.queue?.length && terminals.running(c.id))) && !c.prompts?.length && !c.asking);
 const terminals = createTerminals({
   command: terminalCommand,
   send,
@@ -802,7 +804,7 @@ const terminals = createTerminals({
     // Primera vez en el modo de acceso total: Claude Code espera a que se acepte su aviso
     notice: (id, kind) => {
       termchat.hold(id);
-      if (kind === 'bypass') termchat.fail(id, 'Claude Code pide confirmar el acceso total (solo la primera vez en este equipo): con él, Claude ejecuta y modifica sin preguntar. Acéptalo en Menú › Puesta a punto, o en la terminal de esta pestaña (Ctrl+º › «Yes, I accept»). Si prefieres que pregunte, cambia el modo en Configuración.');
+      if (kind === 'bypass') termchat.fail(id, 'Claude Code pide confirmar el acceso total (solo la primera vez en este equipo): con él, Claude ejecuta y modifica sin preguntar. Contéstalo aquí abajo o en Menú › Puesta a punto. Si prefieres que pregunte, cambia el modo en Configuración.');
     },
     // «✳ Tema» en espera y un spinner delante mientras trabaja; otros títulos («claude») no cuentan
     title: (id, title) => {
@@ -2148,12 +2150,12 @@ function terminalSet(id, key, value, command) {
   const c = terminals.get(id);
   if (!c) return;
   c[key] = value || '';
+  let typed;
   if (command && terminals.running(id)) {
-    keepClaudeDefaults(['model', 'effortLevel', 'modelSettings']);
-    terminals.write(id, command);
-    setTimeout(() => terminals.write(id, '\r'), 120);
+    typed = termchat.command(id, command).then((ok) => { if (ok) keepClaudeDefaults(['model', 'effortLevel', 'modelSettings']); return ok; }); // el Enter va después
   }
   send('conv:update', { convId: id, conv: c });
+  return typed;
 }
 ipcMain.handle('tab:set-model', (_e, id, model) => terminalSet(id, 'model', model, `/model ${model || 'default'}`));
 ipcMain.handle('tab:set-mode', (_e, id, mode) => terminalSet(id, 'permissionMode', mode));
@@ -2175,6 +2177,10 @@ ipcMain.handle('tab:set-cwd', async (e, id, dir) => {
   return true;
 });
 
+// Espera para la interfaz: sus temporizadores se frenan hasta uno por minuto con la ventana oculta, y dejaban
+// a medias lo que se maneja con el teclado (editar un mensaje, cambiar de modo…)
+ipcMain.handle('wait', (_e, ms) => new Promise((r) => setTimeout(r, Math.min(Number(ms) || 0, 10000))));
+ipcMain.on('chat:dialog', (_e, id, on, tell) => termchat.dialog(id, on, tell));
 ipcMain.handle('chat:send', (_e, id, payload) => termchat.send(id, payload));
 ipcMain.handle('chat:interrupt', (_e, id) => termchat.interrupt(id));
 ipcMain.handle('chat:sendNow', (_e, id) => termchat.sendNow(id));

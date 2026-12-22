@@ -19,6 +19,7 @@ const state = {
   activeId: null,
   unread: new Set(),   // pestañas en segundo plano que han terminado
   drafts: new Map(),   // id -> { text, attachments } al cambiar de pestaña
+  places: new Map(),   // id -> { top, open, shut }: por dónde se iba leyendo (top null: por el final)
   config: null,
   meta: { models: [], commands: [], terminal: [] },
   openKeys: new Set(), // bloques <details> desplegados por el usuario
@@ -1519,16 +1520,26 @@ const presetAvatar = (p, cls = 'tab-avatar') => `<span class="${cls}" style="--c
 
 // Mientras se arrastra una pestaña no se repinta la barra: se perdería el elemento arrastrado
 // (y con él el arrastre); se pinta al soltar
+// Repinta solo si ha cambiado (lo que se actualiza con cada paso de Claude no parpadea ni reinicia animaciones)
+const painted = new WeakMap();
+function setHtml(el, html) {
+  if (painted.get(el) === html) return false;
+  painted.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
 let dragId = null;
 let tabsDirty = false;
 function renderTabs() {
   if (dragId) { tabsDirty = true; return; }
   tabsDirty = false;
-  tabsEl.innerHTML = state.tabs.map((id) => {
+  const have = new Map([...tabsEl.children].map((el) => [el.dataset.id, el]));
+  const first = !have.size;
+  state.tabs.forEach((id, i) => {
     const c = state.convs.get(id);
     const active = id === state.activeId;
     let icon;
-    if (c?.prompts?.length) icon = `<span class="tab-attn" title="Esperando tu respuesta">${I.question}</span>`;
+    if (c?.prompts?.length || screenAsks.has(id)) icon = `<span class="tab-attn" title="Esperando tu respuesta">${I.question}</span>`;
     else if (c?.busy) icon = '<span class="tab-spinner"></span>';
     else if (state.unread.has(id)) icon = '<span class="tab-dot"></span>';
     else if (c?.preset) icon = presetAvatar(c.preset);
@@ -1537,16 +1548,43 @@ function renderTabs() {
     const title = tabTitle(id);
     const marks = (c?.incognito ? `<span class="tab-mark" title="De incógnito: se borra al cerrarla">${I.incognito}</span>` : '')
       + (c?.remote ? `<span class="tab-mark" title="Se puede controlar desde el móvil">${I.phone}</span>` : '');
-    return `<div class="tab${active ? ' active' : ''}${c?.incognito ? ' incog' : ''}" data-id="${esc(id)}" draggable="true" title="${esc(title)}${c?.cwd ? `\n${esc(c.cwd)}` : ''}">
-      ${icon}<span class="tab-title">${esc(title)}</span>${marks}
-      <button class="tab-close" data-close title="Cerrar pestaña (${K('Ctrl+W')})">${I.x}</button></div>`;
-  }).join('');
+    // Cada pestaña conserva su elemento y solo cambia lo suyo: así no se reinician sus animaciones ni se
+    // pierde el clic (o el nombre que se está escribiendo) porque otra pestaña haya cambiado
+    let el = have.get(id);
+    have.delete(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.id = id;
+      el.draggable = true;
+      if (!first) {
+        el.classList.add('enter');
+        el.addEventListener('animationend', (e) => { if (e.target === el) { el.classList.remove('enter'); showActiveTab(); } });
+      }
+    }
+    el.classList.add('tab');
+    el.classList.toggle('active', active);
+    el.classList.toggle('incog', !!c?.incognito);
+    const tip = title + (c?.cwd ? `\n${c.cwd}` : '');
+    if (el.title !== tip) el.title = tip;
+    if (!el.querySelector('.tab-rename')) {
+      setHtml(el, `${icon}<span class="tab-title">${esc(title)}</span>${marks}
+      <button class="tab-close" data-close title="Cerrar pestaña (${K('Ctrl+W')})">${I.x}</button>`);
+    }
+    if (tabsEl.children[i] !== el) tabsEl.insertBefore(el, tabsEl.children[i] || null);
+  });
+  for (const el of have.values()) el.remove();
   const c = current();
   // Como Chrome con los perfiles: con varias cuentas, la de la ventana al final
   renderSide();
   document.title = (c?.messages.length ? `${c.title} · Claude` : 'Claude Assistant') + (state.config?.profile ? ' (pruebas)' : '') + (state.markEmail ? ` — ${state.markEmail}` : '');
   syncTabOrder();
 }
+
+// La activa, siempre a la vista: la tira cambia de ancho con la ventana, los medidores de uso y al crecer una nueva
+function showActiveTab() {
+  if (!dragId) tabsEl.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+new ResizeObserver(showActiveTab).observe(tabsEl);
 
 // El proceso principal conoce el orden de las pestañas para reabrirlas igual tras un reinicio
 let lastOrderSig = '';
@@ -1561,6 +1599,11 @@ function syncTabOrder() {
 function saveDraft() {
   if (!state.activeId) return;
   state.drafts.set(state.activeId, { text: input.value, attachments: state.attachments });
+  const seen = !$('#stage').hidden && !$('#main').classList.contains('is-empty');
+  state.places.set(state.activeId, {
+    top: seen ? (nearBottom() ? null : scroller.scrollTop) : state.places.get(state.activeId)?.top ?? null,
+    open: state.openKeys, shut: state.shutKeys,
+  });
 }
 function restoreDraft(id) {
   const d = state.drafts.get(id);
@@ -1568,6 +1611,28 @@ function restoreDraft(id) {
   state.attachments = d?.attachments || [];
   renderAttachments();
   autosize();
+}
+
+// Texto (e imágenes) que vuelven al cuadro de una pestaña: delante de lo que ya hubiera o, con replace (editar
+// un mensaje), en su lugar; lo que había se recupera con ↑. Si se ha cambiado de pestaña mientras tanto, a su borrador
+function putInput(id, text, { images = [], replace = false } = {}) {
+  const active = id === state.activeId;
+  if (!active && !state.convs.has(id)) return;
+  const d = active ? { text: input.value, attachments: state.attachments } : state.drafts.get(id) || { text: '', attachments: [] };
+  const back = images.map((src) => {
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(src);
+    return m && { mediaType: m[1], data: m[2], thumb: src };
+  }).filter(Boolean);
+  if (replace && d.text.trim() && d.text.trim() !== text.trim()) remember(d.text.trim());
+  const next = {
+    text: replace ? text : [text, d.text].filter((s) => s?.trim()).join('\n\n'),
+    attachments: replace ? back : [...back, ...d.attachments],
+  };
+  if (!active) { state.drafts.set(id, next); return; }
+  input.value = next.text;
+  state.attachments = next.attachments;
+  renderAttachments();
+  focusInput();
 }
 
 // Pestaña nueva = selector de presets (como el selector de perfiles de Chrome)
@@ -1615,8 +1680,9 @@ function activateTab(id) {
   if (id !== state.activeId) {
     saveDraft();
     state.activeId = id;
-    state.openKeys.clear();
-    state.shutKeys.clear();
+    const place = state.places.get(id);
+    state.openKeys = place?.open || new Set();
+    state.shutKeys = place?.shut || new Set();
     restoreDraft(id);
   }
   state.unread.delete(id);
@@ -1625,8 +1691,11 @@ function activateTab(id) {
   state.promptSig = null; // repintar las preguntas aunque la nueva no tenga (si no, se quedaban las de la anterior)
   renderTabs();
   showView();
+  // Donde se estaba leyendo, no siempre al final
+  const top = state.places.get(id)?.top;
+  if (top != null) { scroller.scrollTop = top; updateToBottom(); }
   focusInput();
-  tabsEl.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest' });
+  showActiveTab();
 }
 
 // moved: la pestaña se ha ido a otra ventana; su sesión sigue abierta
@@ -1636,6 +1705,7 @@ async function closeTab(id, { moved } = {}) {
   state.tabs.splice(idx, 1);
   state.unread.delete(id);
   state.drafts.delete(id);
+  state.places.delete(id);
   state.convs.delete(id);
   disposeTerm(id);
   dropArtifact(id);
@@ -1684,6 +1754,9 @@ function startRename(tab) {
       api.renameTab(id, title);
       if (c && !c.picker) saveSide({ titles: { ...sideCfg().titles, [c.sessionId || c.id]: title } });
     }
+    tab.draggable = true;
+    painted.delete(tab);
+    inputEl.remove();
     renderTabs();
   };
   inputEl.addEventListener('keydown', (e) => {
@@ -2223,7 +2296,7 @@ function updateWorking() {
   if (!live) return;
   const runningTool = last.blocks.findLast((b) => b.type === 'tool' && b.result === undefined);
   let label = 'Pensando…';
-  if (c.prompts?.length) label = 'Esperando tu respuesta…';
+  if (c.prompts?.length || screenAsks.has(c.id)) label = 'Esperando tu respuesta…';
   else if (runningTool) label = `${toolMeta(runningTool.name).label}…`;
   const labelEl = workingEl.querySelector('.shimmer');
   if (labelEl.textContent !== label) labelEl.textContent = label;
@@ -2381,10 +2454,13 @@ async function retryLast(c) {
   const m = c?.messages.findLast(rewindable);
   if (!m || c.busy) return;
   const draft = input.value;
+  const atts = state.attachments;
   input.value = '';
+  state.attachments = [];
+  renderAttachments();
   await editMessage(c, m);
   if (current()?.id === c.id && input.value.trim() === m.text.trim()) await submit();
-  if (draft && !input.value) { input.value = draft; autosize(); }
+  if (draft.trim() || atts.length) putInput(c.id, draft, { images: atts.map((a) => `data:${a.mediaType};base64,${a.data}`) });
 }
 
 function updateToBottom() {
@@ -2454,11 +2530,19 @@ function promptHtml(p) {
 function renderPrompts() {
   const c = current();
   const prompts = c?.prompts || [];
-  const sig = prompts.map((p) => p.id).join(',');
+  const screen = c && !prompts.length ? screenAsks.get(c.id) : null; // un diálogo de Claude Code (terminal.js)
+  const sig = prompts.map((p) => p.id).join(',') + (screen ? `|${screen.key}` : '');
   if (sig === state.promptSig) return;
   const stick = nearBottom();
   state.promptSig = sig;
-  promptsEl.innerHTML = prompts.map(promptHtml).join('');
+  const was = promptsEl.querySelector('[data-kind="screen"]') && [...promptsEl.querySelectorAll('.opt')].indexOf(document.activeElement);
+  promptsEl.innerHTML = prompts.map(promptHtml).join('') + (screen ? dialogHtml(screen) : '');
+  if (screen) {
+    scrollToBottom();
+    // Sin quitar el foco a quien está escribiendo: podría contestar sin querer
+    if (!input.value) (promptsEl.querySelectorAll('.opt')[was >= 0 && was != null ? was : Math.max(0, screen.at)] || promptsEl.querySelector('.btn.primary'))?.focus({ preventScroll: true });
+    return;
+  }
   promptsEl.querySelectorAll('.prompt-card').forEach((card) => {
     if (card.dataset.kind === 'question') initQuestion(card, prompts.find((p) => p.id === card.dataset.id));
   });
@@ -2532,6 +2616,8 @@ function respond(promptId, payload) {
   const c = current();
   if (!c) return;
   api.respond(c.id, promptId, payload);
+  const t = terms.get(c.id); // su diálogo sigue un momento en la pantalla: no es otro nuevo
+  if (t) { t.answeredAt = Date.now(); setTimeout(() => watchDialog(t), 3200); }
   promptsEl.querySelector(`.prompt-card[data-id="${CSS.escape(promptId)}"]`)?.classList.add('answered');
   setTimeout(focusInput, 50);
 }
@@ -2543,6 +2629,17 @@ promptsEl.addEventListener('click', (e) => {
   const id = card.dataset.id;
   const fb = card.querySelector('.feedback');
   switch (btn.dataset.act) {
+    case 'screen': {
+      const c = current();
+      card.classList.add('answered');
+      answerDialog(c.id, screenAsks.get(c.id)?.options[btn.dataset.n]?.label, Number(btn.dataset.n)).then((ok) => {
+        card.classList.remove('answered');
+        if (!ok && screenAsks.has(c.id)) toast('No he podido elegirla desde aquí: contéstalo en la terminal (Ctrl+º).');
+      });
+      return undefined;
+    }
+    case 'screen-key': return dialogKey(current().id, btn.dataset.key === 'esc' ? '\x1b' : '\r');
+    case 'screen-term': return setTermView(current().id, 'terminal');
     case 'allow': return respond(id, { decision: 'allow' });
     case 'always': return respond(id, { decision: 'always' });
     case 'deny':
@@ -2609,17 +2706,17 @@ function renderTasks() {
   const el = $('#tasks');
   renderBgButton(c);
   if ($('#bg-dialog').open) renderBackground();
-  if (!tasks.length || (!pending && !c.busy)) { el.innerHTML = ''; return; }
+  if (!tasks.length || (!pending && !c.busy)) { setHtml(el, ''); return; }
   const done = tasks.filter((t) => t.status === 'completed').length;
   const collapsed = collapsedTasks.has(c.id);
   const current_ = tasks.find((t) => t.status === 'in_progress');
-  el.innerHTML = `<div class="todo tasks-panel${collapsed ? ' collapsed' : ''}">
+  setHtml(el, `<div class="todo tasks-panel${collapsed ? ' collapsed' : ''}">
     <button type="button" class="todo-head" data-toggle-tasks>${I.list}<span>Tareas</span>${collapsed && current_ ? `<span class="todo-now">${esc(current_.activeForm || current_.subject)}</span>` : ''}<span class="todo-count">${done}/${tasks.length}</span>${I.chevronDown}</button>
     ${collapsed ? '' : `<ul>${tasks.map((t) => {
       const icon = t.status === 'completed' ? I.check : t.status === 'in_progress' ? '<span class="todo-spin"></span>' : I.circle;
       const text = t.status === 'in_progress' ? (t.activeForm || t.subject) : t.subject;
       return `<li class="${t.status}">${icon}<span>${esc(text)}</span></li>`;
-    }).join('')}</ul>`}</div>`;
+    }).join('')}</ul>`}</div>`);
 }
 $('#tasks').addEventListener('click', (e) => {
   if (!e.target.closest('[data-toggle-tasks]')) return;
@@ -2842,7 +2939,12 @@ $('#bg-btn').addEventListener('click', () => openBgMenu());
 function renderQueue() {
   const c = current();
   const q = c?.queue || [];
-  $('#queue').innerHTML = q.map((m) => `<div class="queued">${I.clock}<span class="q-label-sm">En cola</span><span class="q-text-sm">${esc(m.text || '(imagen)')}</span><button class="icon-btn xs" data-send-now title="Enviar ya: interrumpe a Claude (${K('Ctrl+Enter')})">${I.bolt}</button><button class="icon-btn xs" data-unqueue="${esc(m.id)}" title="Quitar de la cola y editar">${I.x}</button></div>`).join('');
+  const box = $('#queue');
+  const old = new Set([...box.querySelectorAll('.queued')].map((el) => el.dataset.id)); // solo entran animados los nuevos
+  const now = c?.asking ? '<span class="q-wait">Espera a tu respuesta</span>'
+    : `<button type="button" class="q-now" data-send-now title="Interrumpe a Claude para que la lea ya (${K('Ctrl+Enter')})">${I.bolt}<span>Enviar ya</span></button>`;
+  const html = q.map((m) => `<div class="queued" data-id="${esc(m.id)}">${I.clock}<span class="q-text-sm" title="${esc(m.text)}">${esc(m.text || '(imagen)')}</span>${now}<button type="button" class="icon-btn xs" data-unqueue="${esc(m.id)}" title="Quitar de la cola y editar">${I.x}</button></div>`).join('');
+  if (setHtml(box, html)) for (const el of box.children) el.classList.toggle('enter', !old.has(el.dataset.id));
 }
 
 $('#queue').addEventListener('click', async (e) => {
@@ -2851,11 +2953,7 @@ $('#queue').addEventListener('click', async (e) => {
   if (e.target.closest('[data-send-now]') && c) { api.sendNow(c.id); return; }
   if (!b || !c) return;
   const text = await api.unqueue(c.id, b.dataset.unqueue);
-  if (text != null) {
-    input.value = [text, input.value].filter(Boolean).join('\n\n');
-    autosize();
-    focusInput();
-  }
+  if (text != null) putInput(c.id, text);
 });
 
 // ---------- Selectores del cuadro de texto ----------
@@ -2879,11 +2977,11 @@ function renderChips() {
   renderContext(c);
   if (!c) return;
   const mode = MODES[c.permissionMode || 'default'] || { short: c.permissionMode, title: c.permissionMode };
-  $('#mode-chip').innerHTML = `<span class="dot${mode.hot ? ' hot' : ''} m-${esc(c.permissionMode || 'default')}"></span>${esc(mode.short)}${I.chevronDown}`;
-  $('#model-chip').innerHTML = `${esc(modelLabel(c))}${I.chevronDown}`;
+  setHtml($('#mode-chip'), `<span class="dot${mode.hot ? ' hot' : ''} m-${esc(c.permissionMode || 'default')}"></span>${esc(mode.short)}${I.chevronDown}`);
+  setHtml($('#model-chip'), `${esc(modelLabel(c))}${I.chevronDown}`);
   renderEffortChip(c);
   const cwdChip = $('#cwd-chip');
-  cwdChip.innerHTML = `${I.folder}<span>${esc(baseName(c.cwd))}</span>`;
+  setHtml(cwdChip, `${I.folder}<span>${esc(baseName(c.cwd))}</span>`);
   const fixed = cwdLocked(c);
   cwdChip.title = fixed ? `${c.cwd}\n(fijada: la sesión ya ha empezado)` : `${c.cwd}\nClic para cambiar la carpeta de esta pestaña`;
   cwdChip.classList.toggle('locked', fixed);
@@ -2913,7 +3011,7 @@ async function chooseModel(anchor) {
   }, 'above');
 }
 function setTabModel(c, model) {
-  api.setModel(c.id, model).then(() => termConfirmSwitch(c.id));
+  api.setModel(c.id, model).then((typed) => typed && termConfirmSwitch(c.id));
 }
 $('#model-chip').addEventListener('click', (e) => chooseModel(e.currentTarget));
 
@@ -3601,10 +3699,7 @@ async function interrupt() {
   const returned = await api.interrupt(c.id);
   $('#stop').disabled = false;
   // Lo que aún esperaba en la cola de la app (p. ej. un comando) vuelve al cuadro de texto
-  if (returned) {
-    input.value = [returned, input.value].filter(Boolean).join('\n\n');
-    autosize();
-  }
+  if (returned) putInput(c.id, returned);
   focusInput();
 }
 $('#stop').addEventListener('click', interrupt);
@@ -3624,6 +3719,7 @@ api.onConv(async ({ convId, conv, from }) => {
   state.convs.set(convId, conv);
   const titleChanged = prev?.title !== conv.title || prev?.busy !== conv.busy || (prev?.prompts?.length || 0) !== conv.prompts.length;
   if (titleChanged) renderTabs();
+  if ((prev?.prompts?.length || 0) !== conv.prompts.length && terms.has(convId)) watchDialog(terms.get(convId));
   if (prev?.title !== conv.title) refreshSide(3000); // una conversación nueva o con título nuevo
   if (conv.files?.length) autoPreview(conv);
   refreshConvArtifact(convId);
@@ -5684,7 +5780,7 @@ function sideConvOf(sid) {
 }
 function sideStatus(c) {
   if (!c) return '';
-  if (c.prompts?.length) return 'attn';
+  if (c.prompts?.length || screenAsks.has(c.id)) return 'attn';
   if (c.busy) return 'busy';
   if (state.unread.has(c.id)) return 'done';
   return 'open';

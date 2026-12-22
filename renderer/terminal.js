@@ -181,7 +181,9 @@ async function startTerm(t, again = false) {
   if (again) t.term.write('\r\n');
   try { t.fit.fit(); } catch {}
   const r = await api.ptyStart(t.id, { cols: t.term.cols, rows: t.term.rows });
-  if (r?.buffer) t.term.write(r.buffer); // la interfaz se recargó con el proceso en marcha
+  t.startedAt = Date.now();
+  if (r?.buffer) t.term.write(r.buffer, () => watchDialog(t)); // la interfaz se recargó con el proceso en marcha
+  setTimeout(() => watchDialog(t), 12000); // atascado al arrancar sin pintar nada más (ver watchDialog)
 }
 
 // Claude Code pone en el título el tema de la conversación, con un spinner mientras trabaja.
@@ -211,6 +213,8 @@ const termViewOf = (id) => termViews.get(id) || 'chat';
 function setTermView(id, view) {
   if (termViewOf(id) === view) return;
   termViews.set(id, view);
+  const t = terms.get(id);
+  if (t) watchDialog(t);
   if (id === state.activeId) { showView(); focusInput(); }
 }
 const toggleTermView = () => {
@@ -225,7 +229,8 @@ function runTermHidden(c) {
   const t = ensureTerm(c);
   if (t.started) return;
   // Oculta no se puede medir: el tamaño de la última terminal que se vio (así no hay que repintar al abrirla)
-  t.term.resize(lastDims?.cols || 120, lastDims?.rows || 40);
+  // (nunca muy estrecha: Claude Code partiría en dos los textos que se leen de ella)
+  t.term.resize(Math.max(lastDims?.cols || 120, 100), Math.max(lastDims?.rows || 40, 30));
   startTerm(t);
 }
 
@@ -235,8 +240,9 @@ const SCREEN = {
   switchModel: /[❯>]\s*1\.\s*Yes, switch/, // confirmar el cambio de modelo a mitad de conversación
   planAsk: /would you like to proceed/i, // diálogo del plan
   option: /^\s*(?:[❯›>↑↓]\s*)?(\d+)\.\s+(.+?)\s*$/, // «❯ 1. Opción» (↑/↓ si la lista se desplaza)
-  rewindList: /restore the code and\/or conversation to the point before/i, // /rewind: elegir mensaje
-  rewindConfirm: /confirm you want to restore/i, // /rewind: qué restaurar
+  rewindList: /restore the code and\/or conversation/i, // /rewind: elegir mensaje
+  // /rewind: qué restaurar. La frase cambia según la versión: vale también su primera opción, ya marcada
+  rewindConfirm: /confirm you want to restore|restore to the point before|^\s*[❯›>]\s*1\.\s+(restore|summarize)/i,
   rewindEmpty: /nothing to rewind to yet/i, // /rewind sin mensajes
   selected: /^\s*[❯>]\s+(.+?)\s*$/, // la línea marcada de un selector (❯ o >, según la versión)
   field: /^[❯>]\s/, // el campo de la terminal: la línea justo debajo de una raya
@@ -260,19 +266,28 @@ ${tail}`);
 // Cambiar de modelo a mitad de conversación pide confirmación en la terminal («Switch model?»):
 // ya se eligió en el selector, así que se acepta (la opción 1, marcada por defecto)
 async function termConfirmSwitch(id) {
-  for (let i = 0; i < 12; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    if (termScreen(id).some((l) => SCREEN.switchModel.test(l))) return api.ptyWrite(id, '\r');
-  }
+  driving.add(id);
+  try {
+    for (let i = 0; i < 12; i++) {
+      await sleep(250);
+      if (termScreen(id).some((l) => SCREEN.switchModel.test(l))) { api.ptyWrite(id, '\r'); await sleep(400); return; }
+    }
+  } finally { driving.delete(id); }
 }
 
-// Lo que se ve ahora mismo en la terminal (para leer sus diálogos y el pie)
+// Pausas de lo que se maneja con el teclado: las da el proceso principal, porque con la ventana oculta o tapada
+// los temporizadores de la interfaz se frenan (hasta uno por minuto) y se quedaba a medias
+const sleep = (ms) => api.wait(ms);
+const driving = new Set(); // pestañas cuya terminal está manejando la app (no son diálogos para el usuario)
+
+// Lo que se ve ahora mismo en la terminal (para leer sus diálogos y el pie). Desde baseY: aunque se haya
+// subido a leer algo en la vista de terminal, lo que cuenta es el final
 function termScreen(id) {
   const t = terms.get(id);
   if (!t) return [];
   const b = t.term.buffer.active;
   const lines = [];
-  for (let i = b.viewportY; i < b.viewportY + t.term.rows; i++) lines.push(b.getLine(i)?.translateToString(true) || '');
+  for (let i = b.baseY; i < b.baseY + t.term.rows; i++) lines.push(b.getLine(i)?.translateToString(true) || '');
   return lines;
 }
 
@@ -282,7 +297,7 @@ function termField(id) {
   const t = terms.get(id);
   if (!t) return null;
   const b = t.term.buffer.active;
-  for (let i = b.viewportY + t.term.rows - 1; i > b.viewportY; i--) {
+  for (let i = b.baseY + t.term.rows - 1; i > b.baseY; i--) {
     const l = b.getLine(i);
     if (!l || !SCREEN.field.test(l.translateToString(true)) || !SCREEN.rule.test(b.getLine(i - 1)?.translateToString(true) || '')) continue;
     let s = '';
@@ -300,7 +315,7 @@ function termSuggestion(id) {
   const t = terms.get(id);
   if (!t) return '';
   const b = t.term.buffer.active;
-  for (let i = b.viewportY + t.term.rows - 1; i > b.viewportY; i--) {
+  for (let i = b.baseY + t.term.rows - 1; i > b.baseY; i--) {
     const l = b.getLine(i);
     if (!l || !SCREEN.field.test(l.translateToString(true)) || !SCREEN.rule.test(b.getLine(i - 1)?.translateToString(true) || '')) continue;
     let s = '';
@@ -360,7 +375,7 @@ let modeBusy = false;
 async function termSetMode(c, target) {
   if (modeBusy || !terms.get(c.id)?.started) return;
   modeBusy = true;
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const wait = sleep;
   try {
     for (let i = 0; i < 6; i++) {
       api.ptyWrite(c.id, '\x1b[Z');
@@ -417,38 +432,54 @@ async function editMessage(c, m) {
     if (c.busy) {
       // Lo que estaba en cola vuelve al cuadro, detrás del mensaje que se edita
       queued = await api.interrupt(id);
-      for (let i = 0; i < 50 && state.convs.get(id)?.busy; i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && state.convs.get(id)?.busy; i++) await sleep(200);
       c = state.convs.get(id);
       if (!c) return;
       if (c.busy) { toast('Claude no ha parado; inténtalo otra vez.'); return; }
       m = c.messages.find((x) => x.id === m.id);
-      if (!m) { if (queued) { input.value = queued; autosize(); } return; }
+      if (!m) { if (queued) putInput(id, queued); return; }
       // Interrumpido antes de responder, Claude Code devuelve el mensaje a su campo y lo quita de
       // la conversación (ni sale en /rewind): basta con vaciar su campo y volver atrás en el chat
       const want = rewindText(m.text).slice(0, 30);
-      await new Promise((r) => setTimeout(r, 300));
+      await sleep(300);
       if (want && rewindText(termField(id)).startsWith(want)) {
-        api.ptyWrite(id, '\x03');
+        await clearTermField(id);
         await api.rewind(id, m.id);
-        input.value = [m.text, queued].filter(Boolean).join('\n\n');
-        autosize();
-        focusInput();
+        putInput(id, [m.text, queued].filter(Boolean).join('\n\n'), { images: m.images, replace: true });
         return;
       }
     }
     await termRewind(c, m, 'conv-only', queued);
-  } finally { editing.delete(id); document.body.classList.remove('rewinding'); }
+  } finally { editing.delete(id); if (!editing.size) document.body.classList.remove('rewinding'); }
+}
+
+// Vacía el campo de Claude Code si tiene algo escrito (p. ej. el mensaje que devuelve al interrumpirlo):
+// lo siguiente que se enviara se pegaría detrás
+async function clearTermField(id) {
+  const text = termField(id);
+  if (!text) return;
+  api.ptyWrite(id, '\x03');
+  await sleep(350);
+  // (otro Ctrl+C seguido lo cerraría)
+  if (termField(id)) { api.ptyWrite(id, '\x15\x7f'.repeat(40)); await sleep(150); }
 }
 
 async function termRewind(c, m, pick, extra = '') {
+  driving.add(c.id);
+  try { return await driveRewind(c, m, pick, extra); } finally { driving.delete(c.id); }
+}
+async function driveRewind(c, m, pick, extra) {
   const id = c.id;
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  // Las líneas que siguen al texto buscado, o null si no aparece
+  const wait = sleep;
+  // Con la terminal estrecha (ventana pequeña) Claude Code parte las líneas y no se reconocerían
+  const tt = terms.get(id);
+  if (tt.term.cols < 90 && (tt.el.hidden || termHost.hidden)) { tt.term.resize(110, Math.max(tt.term.rows, 30)); await wait(500); }
+  // Las líneas desde el texto buscado, o null si no aparece
   const after = async (re, tries = 20) => {
     for (let i = 0; i < tries; i++) {
       const lines = termScreen(id);
       const at = lines.findLastIndex((l) => re.test(l));
-      if (at >= 0) return lines.slice(at + 1);
+      if (at >= 0) return lines.slice(at);
       await wait(150);
     }
     return null;
@@ -457,18 +488,17 @@ async function termRewind(c, m, pick, extra = '') {
     termScreenMiss(what, id);
     setTermView(id, 'terminal');
     toast('Termina de volver atrás en la terminal; luego vuelve al chat con Ctrl+º.');
-    if (extra && !input.value) { input.value = extra; autosize(); }
+    if (extra) putInput(id, extra);
   };
-  const fieldUsed = () => !!termField(id);
   // Si no se encuentra el mensaje, se cierra el selector sin tocar nada (nunca se deja marcado otro)
   const giveUp = (what, msg) => {
     termScreenMiss(what, id);
     if (termScreen(id).some((l) => SCREEN.rewindList.test(l) || SCREEN.rewindEmpty.test(l))) api.ptyWrite(id, '\x1b');
     toast(msg);
-    if (extra && !input.value) { input.value = extra; autosize(); }
+    if (extra) putInput(id, extra);
   };
   // Al interrumpir, Claude Code puede devolver el mensaje a su campo: se borra antes de escribir /rewind
-  if (fieldUsed()) { api.ptyWrite(id, '\x03'); await wait(300); }
+  await clearTermField(id);
   api.ptyWrite(id, '/rewind');
   await wait(150);
   api.ptyWrite(id, '\r');
@@ -484,7 +514,8 @@ async function termRewind(c, m, pick, extra = '') {
   // La lista de Claude Code son tus mensajes (sin comandos ni los que entraron en cola) y «(current)»,
   // con la marca en «(current)». Se sube de uno en uno leyendo la marca: vale el mensaje con el mismo
   // texto a la distancia esperada desde abajo o, si no cuadra (compactada, interrumpido…), el más cercano
-  const norm = (s) => rewindText(s).replace(/\[(?:Image|Pasted text) #\d+[^\]]*\]\s*/g, '').trim();
+  // (solo letras y números: los símbolos, los emojis y los espacios no siempre se pintan igual)
+  const norm = (s) => rewindText(s).replace(/\[(?:Image|Pasted text) #\d+[^\]]*\]\s*/g, '').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
   const want = norm(m.text);
   const same = (s) => { const n = Math.min(s.length, want.length, 40); return n > 0 && s.slice(0, n) === want.slice(0, n); };
   const msgs = c.messages.filter(rewindable);
@@ -496,13 +527,14 @@ async function termRewind(c, m, pick, extra = '') {
     if (at < 0) return null;
     // Al moverse cambia la fila de la marca o, si la lista se desplaza, el «N more above»
     const above = lines.slice(from).find((l) => /\d+ more above/.test(l)) || '';
-    return { text: norm(SCREEN.selected.exec(lines[at])[1]), info: rewindText(lines[at + 1]), key: `${at}|${above}|${lines[at]}` };
+    return { text: norm(SCREEN.selected.exec(lines[at])[1]), info: rewindText(lines[at + 1]), top: !above, key: `${at}|${above}|${lines[at]}` };
   };
-  // Claude Code tarda en repintar: se espera a que se mueva la marca (sin moverse en 1,5 s, es el final)
+  // Claude Code tarda en repintar, y más en una conversación larga: se espera a que se mueva la marca. Sin
+  // moverse en 1,5 s es el final, salvo que diga que hay más arriba
   const move = async (key, from) => {
     api.ptyWrite(id, key);
-    for (let j = 0; j < 15; j++) {
-      await wait(100);
+    for (let j = 0; j < (from.top ? 30 : 120); j++) {
+      await wait(50);
       const s = selected();
       if (s && s.key !== from.key) return s;
     }
@@ -558,30 +590,133 @@ async function termRewind(c, m, pick, extra = '') {
     if (o.kind !== 'conv') return;
     // Como en la terminal: la conversación vuelve atrás y el mensaje queda en el cuadro para editarlo.
     // Claude Code también lo deja escrito en su campo: se borra allí (Ctrl+C) para no enviarlo dos veces.
-    await api.rewind(id, m.id);
-    input.value = [m.text, extra].filter(Boolean).join('\n\n');
-    autosize();
-    focusInput();
-    for (let i = 0; i < 15; i++) {
+    // Antes de ofrecerlo aquí: si se enviara ya, se pegaría detrás del que sigue en su campo
+    for (let i = 0; i < 20; i++) {
       await wait(150);
-      const scr = termScreen(id);
-      if (scr.some((l) => SCREEN.rewindConfirm.test(l))) continue;
-      if (fieldUsed()) { api.ptyWrite(id, '\x03'); break; }
+      if (termScreen(id).some((l) => SCREEN.rewindConfirm.test(l))) continue;
+      if (termField(id)) { await clearTermField(id); break; }
     }
+    await api.rewind(id, m.id);
+    putInput(id, [m.text, extra].filter(Boolean).join('\n\n'), { images: m.images, replace: true });
   };
   // Al editar se elige sola la opción de restaurar solo la conversación (el código no se toca)
   const auto = pick === 'conv-only' && (items.find((o) => /^Restaurar la conversación/.test(o.title)) || items.find((o) => o.kind === 'conv'));
   if (auto) return choose(auto);
-  openPopover($('#composer'), `Rewind · ${code || 'qué restaurar'}`, items, choose, 'above', cancel);
+  if (current()?.id !== id) return cancel(); // se ha cambiado de pestaña mientras tanto
+  return new Promise((done) => {
+    openPopover($('#composer'), `Rewind · ${code || 'qué restaurar'}`, items, (o) => done(choose(o)), 'above', () => done(cancel()));
+  });
 }
 
 // Claude Code enseña algo que el chat no sabe mostrar: a la terminal
-api.onTermAttention(({ convId }) => {
+api.onTermAttention(async ({ convId }) => {
   if (termViewOf(convId) === 'terminal') return;
+  // Casi siempre se puede contestar desde el chat (watchDialog); si no se sabe leer, a la terminal
+  for (let i = 0; i < 6; i++) {
+    if (screenAsks.has(convId)) return;
+    await sleep(400);
+  }
+  if (termViewOf(convId) === 'terminal' || state.convs.get(convId)?.prompts?.length || termField(convId) !== null) return;
   setTermView(convId, 'terminal');
   if (convId === state.activeId) toast('Claude Code te pregunta algo en la terminal. Al terminar, vuelve al chat con Ctrl+º.');
   else { state.unread.add(convId); renderTabs(); }
 });
+
+// ---------- Diálogos de Claude Code en el chat ----------
+// Claude Code pregunta cosas en su pantalla que no pasan por ningún hook (confiar en una carpeta, servidores
+// MCP nuevos, retomar con un resumen, avisos al arrancar…). En la vista de chat no se veían y la pestaña
+// parecía atascada. Se leen de la pantalla (readDialog) y salen como una tarjeta que se contesta desde aquí.
+const screenAsks = new Map(); // id -> diálogo a la vista
+function dialogOn(t) {
+  const c = state.convs.get(t.id);
+  if (!c || !t.started || t.exited || driving.has(t.id) || c.prompts?.length || Date.now() - (t.answeredAt || 0) < 3000) return null;
+  const lines = termScreen(t.id);
+  const d = readDialog(lines);
+  if (d) return d;
+  // Al arrancar, sin campo de texto y parado un buen rato: algo pide, aunque no se sepa leer qué
+  if (c.busy || t.seen || termViewOf(t.id) === 'terminal' || Date.now() - (t.startedAt || Date.now()) < 11000 || Date.now() - (t.dataAt || 0) < 3000) return null;
+  if (termField(t.id) !== null) { t.seen = true; return null; }
+  const text = lines.map((l) => l.trim()).filter(Boolean).slice(-14);
+  return text.length ? { title: 'Claude Code no termina de arrancar', text: text.join('\n'), options: [], foot: '', esc: true, stuck: true, key: text.join('\n') } : null;
+}
+
+// Tras cada cambio de la pantalla: cuando un diálogo lleva casi un segundo quieto, se enseña
+const DIALOG_WAIT = 800;
+function watchDialog(t) {
+  if (t.dialogTimer) return;
+  t.dialogTimer = setTimeout(() => {
+    t.dialogTimer = null;
+    if (terms.get(t.id) !== t) return;
+    const d = dialogOn(t);
+    const now = screenAsks.get(t.id);
+    // En la vista de terminal ya se ve: solo se retiene la cola
+    if (!d || termViewOf(t.id) === 'terminal') {
+      t.dialogKey = null;
+      if (d && !t.held) { t.held = true; api.dialog(t.id, true); }
+      if (!d && t.held) { t.held = false; api.dialog(t.id, false); }
+      if (now) { screenAsks.delete(t.id); dialogChanged(t.id); }
+      return;
+    }
+    // Desde que se ve, nada se teclea en él (lo que se escriba espera en la cola)
+    if (!t.held) { t.held = true; api.dialog(t.id, true); }
+    if (t.dialogKey !== d.key) { t.dialogKey = d.key; t.dialogAt = Date.now(); }
+    if (Date.now() - t.dialogAt < DIALOG_WAIT && !now) { watchDialog(t); return; }
+    if (now?.key === d.key && now.at === markOf(d)) return;
+    screenAsks.set(t.id, { ...d, at: markOf(d) });
+    if (!now) api.dialog(t.id, true, true); // avisa una vez
+    if (now?.key !== d.key || d.multi) dialogChanged(t.id);
+  }, 250);
+}
+const markOf = (d) => d.options.findIndex((o) => o.on);
+function dialogChanged(id) {
+  renderTabs();
+  if (id !== state.activeId || termViewOf(id) === 'terminal') return;
+  renderPrompts();
+  updateWorking();
+  if (!screenAsks.has(id)) focusInput();
+}
+
+// Contesta moviendo la marca hasta la opción (comprobando que llega) y pulsando Enter; en las listas de
+// casillas, Espacio la marca y Enter confirma
+async function answerDialog(id, label, n) {
+  const t = terms.get(id);
+  if (!t || driving.has(id)) return false;
+  driving.add(id);
+  try {
+    for (let i = 0; i < 60; i++) {
+      const d = readDialog(termScreen(id));
+      const at = d ? markOf(d) : -1;
+      // La que se pulsó: la misma etiqueta y, si se repite, la misma posición
+      const to = !d ? -1 : d.options[n]?.label === label ? n : d.options.findIndex((o) => o.label === label);
+      if (at < 0 || to < 0) return false;
+      if (at === to) { api.ptyWrite(id, d.multi ? ' ' : '\r'); await sleep(350); return true; }
+      api.ptyWrite(id, to > at ? '\x1b[B' : '\x1b[A');
+      for (let j = 0; j < 20; j++) {
+        await sleep(40);
+        const e = readDialog(termScreen(id));
+        if (e && markOf(e) !== at) break;
+      }
+    }
+    return false;
+  } finally { driving.delete(id); watchDialog(t); }
+}
+async function dialogKey(id, key) {
+  api.ptyWrite(id, key);
+  await sleep(300);
+  const t = terms.get(id);
+  if (t) watchDialog(t);
+}
+
+function dialogHtml(d) {
+  return `<div class="prompt-card screen" data-id="screen" data-kind="screen">
+    <div class="prompt-head"><span class="prompt-icon">${I.terminal}</span><div><div class="prompt-title">${esc(d.title || 'Claude Code pregunta')}</div><div class="prompt-sub">${d.stuck ? 'Puede que espere una tecla. Esto es lo que hay en su pantalla:' : 'Lo pregunta Claude Code antes de seguir'}</div></div></div>
+    ${d.text ? `<div class="screen-text${d.stuck ? ' raw' : ''}">${esc(d.text)}</div>` : ''}
+    <div class="opts">${d.options.map((o, i) => `<button class="opt" data-act="screen" data-n="${i}"><kbd>${i + 1}</kbd><span>${esc(o.label)}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span></button>`).join('')}</div>
+    <div class="row-end"><button class="btn ghost" data-act="screen-term">Ver en la terminal</button><span class="grow"></span>
+      ${d.esc ? '<button class="btn" data-act="screen-key" data-key="esc">Esc</button>' : ''}
+      ${d.multi || !d.options.length ? `<button class="btn primary" data-act="screen-key" data-key="enter">${d.multi ? 'Confirmar' : 'Enter'}</button>` : ''}</div>
+  </div>`;
+}
 
 function showTerminal(c) {
   const t = ensureTerm(c);
@@ -614,6 +749,8 @@ function disposeTerm(id) {
   const t = terms.get(id);
   if (!t) return;
   terms.delete(id);
+  screenAsks.delete(id);
+  clearTimeout(t.dialogTimer);
   t.term.dispose();
   t.el.remove();
 }
@@ -623,12 +760,18 @@ new ResizeObserver(() => {
   if (t && !termHost.hidden) fitTerm(t);
 }).observe(termHost);
 
-api.onPtyData(({ id, data }) => terms.get(id)?.term.write(data));
+api.onPtyData(({ id, data }) => {
+  const t = terms.get(id);
+  if (!t) return;
+  t.dataAt = Date.now();
+  t.term.write(data, () => watchDialog(t));
+});
 // Se ha vuelto a lanzar (cambio de cuenta): pantalla limpia y se reabre retomando la conversación
 api.onPtyRestart(({ id }) => {
   const t = terms.get(id);
   if (!t?.started) return; // aún no se ha abierto: ya arrancará con lo nuevo
   t.term.reset();
+  t.seen = false;
   startTerm(t);
 });
 api.onPtyExit(({ id }) => {
@@ -636,6 +779,8 @@ api.onPtyExit(({ id }) => {
   if (!t) return;
   t.exited = true;
   t.busy = false;
+  t.seen = false;
+  watchDialog(t);
   const c = state.convs.get(id);
   if (c) c.busy = false;
   t.term.write(`\r\n\x1b[2m[Claude Code se ha cerrado · Enter para volver a abrir esta conversación · ${K('Ctrl+W')} para cerrar la pestaña]\x1b[0m\r\n`);

@@ -168,7 +168,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   transition: background .12s, color .12s;
 }
 .tab:hover { background: color-mix(in srgb, var(--raised) 75%, transparent); color: var(--text-2); }
-.tab.active { background: var(--bg); color: var(--text); z-index: 1; }
+.tab.active { background: var(--bg); color: var(--text); z-index: 1; min-width: 136px; } /* su título siempre se lee */
 /* Esquinas curvas hacia fuera de la pestaña activa, como en Windows Terminal */
 .tab.active::before, .tab.active::after {
   content: ""; position: absolute; bottom: 0; width: 10px; height: 10px; pointer-events: none;
@@ -180,11 +180,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   content: ""; position: absolute; left: 0; top: 11px; bottom: 11px; width: 1px; background: var(--border-strong);
 }
 .tab.dragging { opacity: .55; }
+.tab.enter { animation: tab-in .18s cubic-bezier(.2, .7, .2, 1); }
+@keyframes tab-in { from { max-width: 40px; min-width: 40px; opacity: 0; } to { max-width: 216px; } }
 .tab-icon { width: 15px; height: 15px; flex: none; }
 .tab:not(.active) .tab-icon { opacity: .75; }
 .tab-dot { width: 8px; height: 8px; margin: 0 3.5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); flex: none; }
 .tab-spinner { width: 14px; height: 14px; margin: 0 .5px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); animation: spark-spin .8s linear infinite; flex: none; }
-.tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent); }
 /* Marcas de la pestaña: de incógnito, controlable desde el móvil */
 .tab-mark { width: 14px; height: 14px; flex: none; color: var(--muted); display: grid; place-items: center; }
 .tab-mark svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -197,6 +199,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .tab-close svg { width: 14px; height: 14px; }
 .tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
+/* En las inactivas la ✕ no ocupa sitio (sale encima al pasar el ratón): con muchas abiertas se lee más título */
+.tab:not(.active) .tab-close { position: absolute; right: 6px; top: 6px; background: var(--raised); }
+.tab:not(.active) { padding-right: 10px; }
 .tab-close:hover { background: var(--raised); color: var(--text); }
 .tab-rename {
   flex: 1; min-width: 0; height: 25px; padding: 0 7px;
@@ -711,7 +716,7 @@ dialog::backdrop { background: rgba(20, 20, 19, 0.38); backdrop-filter: blur(3px
    pero los indicadores de actividad (chispa, spinners, texto «Pensando…») siguen moviéndose */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
-  .msg.enter, .is-empty #welcome, dialog[open], dialog::backdrop, .popover, .ac, .queued, .prompt-card,
+  .msg.enter, .is-empty #welcome, dialog[open], dialog::backdrop, .popover, .ac, .queued, .tab.enter, .prompt-card,
   .picker-inner, .to-bottom, .tasks-panel, #drop-overlay, .settings-body section, .live, .tab-attn,
   .new-chat .plus, .preset-card, .pc-avatar { animation: none !important; }
 }

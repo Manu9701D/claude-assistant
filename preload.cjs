@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('api', {
   setEffort: (id, effort) => ipcRenderer.invoke('tab:set-effort', id, effort),
   pickCwd: (id, dir) => ipcRenderer.invoke('tab:set-cwd', id, dir),
   send: (id, payload) => ipcRenderer.invoke('chat:send', id, payload),
+  wait: (ms) => ipcRenderer.invoke('wait', ms),
+  dialog: (id, on, tell) => ipcRenderer.send('chat:dialog', id, on, tell),
   interrupt: (id) => ipcRenderer.invoke('chat:interrupt', id),
   sendNow: (id) => ipcRenderer.invoke('chat:sendNow', id),
   noteOpened: (id, files, open) => ipcRenderer.invoke('chat:opened', id, files, open),
