@@ -25,6 +25,7 @@ function renderAttention() {
   btn.title = `${n ? `${n} ${n === 1 ? 'cosa espera' : 'cosas esperan'} tu respuesta` : 'Centro de atención: nada te espera'} (${K('Ctrl+J')})`;
   btn.setAttribute('aria-label', btn.title);
   if (attnOpen()) renderAttnPanel(mine);
+  renderTeamCards();
 }
 
 const attnRow = (c, icon, desc) => `<button class="attn-row" data-go="${esc(c.id)}">${icon}<span class="attn-text"><span class="t">${esc(c.title)}</span><span class="d">${esc(desc)}</span></span></button>`;
@@ -33,18 +34,18 @@ const lastWords = (c) => {
   return b ? b.text.replace(/[#*`_>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140) : 'Ha terminado';
 };
 
-function renderAttnPanel(mine = state.tabs.map((id) => state.convs.get(id)).filter(attnWaits)) {
-  const box = $('#attn-cards');
+// Pone en «box» las tarjetas de esas conversaciones: lo usan este panel y el chat de quien les ha encargado algo
+function placeCards(box, cards, mine, refocus) {
   const seen = new Set();
   const place = (key, c, make) => {
     seen.add(key);
-    let el = attn.cards.get(key);
+    let el = cards.get(key);
     if (!el) { // cada tarjeta conserva su elemento: una respuesta a medias no se pierde porque llegue otra
       el = document.createElement('section');
       el.className = 'attn-item';
       el.dataset.conv = c.id;
       make(el);
-      attn.cards.set(key, el);
+      cards.set(key, el);
     }
     const head = el.querySelector('.attn-tab .t');
     if (head.textContent !== tabTitle(c.id)) head.textContent = tabTitle(c.id);
@@ -53,7 +54,8 @@ function renderAttnPanel(mine = state.tabs.map((id) => state.convs.get(id)).filt
   const head = (c) => `<button class="attn-tab" data-go="${esc(c.id)}" title="Ir a la pestaña">${c.preset ? presetAvatar(c.preset) : `<span class="tab-icon">${sparkSvg()}</span>`}<span class="t"></span>${I.chevron}</button>`;
   // append() de lo que ya está en su sitio quitaría el foco: solo si cambia el orden o la lista
   const want = mine.flatMap((c) => (c.prompts?.length ? c.prompts.map((p) => `${c.id}|${p.id}`) : [`${c.id}|${screenAsks.get(c.id).key}`]));
-  if (want.join('\n') !== box.dataset.sig || want.some((k) => !attn.cards.has(k))) {
+  const changed = want.join('\n') !== (box.dataset.sig || '') || want.some((k) => !cards.has(k));
+  if (changed) {
     const had = box.contains(document.activeElement) ? document.activeElement : null;
     for (const c of mine) {
       for (const p of c.prompts || []) {
@@ -64,20 +66,38 @@ function renderAttnPanel(mine = state.tabs.map((id) => state.convs.get(id)).filt
       }
       if (!c.prompts?.length) place(`${c.id}|${screenAsks.get(c.id).key}`, c, (el) => { el.innerHTML = head(c) + dialogHtml(screenAsks.get(c.id)); });
     }
-    for (const [k, el] of attn.cards) if (!seen.has(k)) { el.remove(); attn.cards.delete(k); }
+    for (const [k, el] of cards) if (!seen.has(k)) { el.remove(); cards.delete(k); }
     box.dataset.sig = want.join('\n');
-    if (had?.isConnected) had.focus({ preventScroll: true });
-    else if (had || document.activeElement === document.body) attnFocus();
+    if (had?.isConnected) had.focus({ preventScroll: true }); else refocus?.(had);
   }
   // El plan se pinta antes de que sus opciones estén en la terminal: se vuelven a leer
-  for (const [k, el] of attn.cards) {
+  for (const el of cards.values()) {
     const card = el.querySelector('.prompt-card[data-retry]');
     const c = state.convs.get(el.dataset.conv);
     const p = card && c?.prompts?.find((x) => x.id === card.dataset.id);
     if (!p || !termPlanOptions(c.id) || el.contains(document.activeElement)) continue;
     card.outerHTML = promptHtml(p, c.id);
-    attn.cards.set(k, el);
   }
+  return changed;
+}
+
+// Lo que necesitan las pestañas que trabajan para la activa (y las que trabajan para ellas) sale también en su chat
+const teamCards = new Map();
+let teamRetry = null;
+function renderTeamCards() {
+  const seen = new Set([state.activeId]);
+  const walk = (c) => (c?.team?.waiting || []).filter((j) => !seen.has(j.tab) && seen.add(j.tab)).map((j) => state.convs.get(j.tab)).flatMap((x) => [x, ...walk(x)]);
+  const mine = walk(state.convs.get(state.activeId)).filter(attnWaits);
+  const box = $('#team-prompts');
+  if (!mine.length && !teamCards.size) return;
+  const stick = nearBottom();
+  if (placeCards(box, teamCards, mine) && stick) scrollToBottom();
+  clearTimeout(teamRetry);
+  if (box.querySelector('.prompt-card[data-retry]')) teamRetry = setTimeout(renderTeamCards, 500);
+}
+
+function renderAttnPanel(mine = state.tabs.map((id) => state.convs.get(id)).filter(attnWaits)) {
+  placeCards($('#attn-cards'), attn.cards, mine, (had) => { if (had || document.activeElement === document.body) attnFocus(); });
   const tabs = state.tabs.map((id) => state.convs.get(id)).filter((c) => c && !c.picker && !attnWaits(c)).map((c) => ({ ...c, title: tabTitle(c.id) }));
   const group = (title, rows) => (rows.length ? `<div class="attn-title">${title}</div>${rows.join('')}` : '');
   const rest = group('En otra ventana', attn.others.map((o) => attnRow(o, `<span class="tab-attn">${I.question}</span>`, `${o.half ? 'En la otra mitad' : 'En otra ventana'} · ${o.what}`)))
@@ -122,6 +142,8 @@ function initAttention() {
   $('#attn').addEventListener('click', toggleAttention);
   $('#attn-close').addEventListener('click', () => closeAttention());
   bindPrompts(panel);
+  bindPrompts($('#team-prompts'));
+  $('#team-prompts').addEventListener('click', (e) => { const go = e.target.closest('[data-go]'); if (go) activateTab(go.dataset.go); });
   panel.addEventListener('click', (e) => {
     const go = e.target.closest('[data-go]')?.dataset.go;
     if (!go) return;

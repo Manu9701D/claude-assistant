@@ -66,6 +66,7 @@
         <h2 class="picker-title" id="picker-title">¿Con qué empezamos?</h2>
         <p class="picker-sub">Elige un preset para esta pestaña · teclas <kbd>1</kbd>–<kbd>9</kbd></p>
         <label class="picker-incog" title="Nueva pestaña de incógnito: Ctrl+Shift+N"><input type="checkbox" id="picker-incog" /><span>De incógnito</span><span class="pi-d">· se borra al cerrar la pestaña y no entra en la memoria</span></label>
+        <div id="picker-multi"></div>
         <div id="preset-grid"></div>
       </div>
     </section>
@@ -87,6 +88,7 @@
         <div id="thread"></div>
         <div id="working" class="working" hidden><span class="spark"></span><span class="shimmer"></span></div>
         <div id="prompts"></div>
+        <div id="team-prompts"></div>
       </section>
 
       <nav id="timeline" hidden aria-label="Línea de tiempo de la conversación"><div id="tl-marks" aria-hidden="true"></div><div id="tl-list"></div></nav>
@@ -102,6 +104,7 @@
           <svg viewBox="0 0 20 20"><path d="M10 4v12M5 11l5 5 5-5"/></svg>
         </button>
         <div id="tasks"></div>
+        <div id="team"></div>
         <div id="queue"></div>
         <form id="composer">
           <i class="beam" aria-hidden="true"></i>
@@ -523,6 +526,10 @@
           <label class="switch-row">
             <span><span class="field-label">Vista previa de lo que Claude edita</span><span class="field-help">Los documentos que crea o cambia (Word, Excel, PowerPoint, PDF, HTML, imágenes) se abren solos en el panel lateral y se actualizan en vivo.</span></span>
             <input type="checkbox" name="autoPreview" class="switch">
+          </label>
+          <label class="switch-row">
+            <span><span class="field-label">Las pestañas pueden trabajar entre ellas</span><span class="field-help">Cuando se lo pidas, Claude puede ver qué hacen las demás pestañas, encargarles trabajo o abrir otras, y recibir su respuesta. Cada encargo gasta del plan como un mensaje tuyo. Las de incógnito quedan fuera.</span></span>
+            <input type="checkbox" name="tabTeam" class="switch">
           </label>
           <h3>Notificaciones</h3>
           <p class="field-help">Avisos del sistema cuando la ventana no está delante.</p>

@@ -395,3 +395,21 @@ test('/model de un selector y un mensaje a la vez: cada uno en su línea', async
   assert.deepEqual(typed.filter(([t]) => t === id).map(([, d]) => d), ['/model haiku', '\r', '\x1b[200~Hola\x1b[201~', '\r']);
   tc.detach(id);
 });
+
+test('un encargo de otra pestaña espera al fin del turno sin retener lo que escribe el usuario', async () => {
+  const { teamText } = await import('../team.mjs');
+  const { id, conv, append } = tab([user('Hola')]);
+  tc.setBusy(id, true);
+  const job = teamText('Encargo', { id, title: 'Otra' }, 'abc123', 'Haz esto');
+  tc.send(id, { text: job });
+  tc.send(id, { text: 'del usuario' });
+  assert.equal(conv.queue[0].from[0].text, 'Haz esto');
+  append({ type: 'system', subtype: 'x' });
+  tc.setBusy(id, false); tc.setBusy(id, true);
+  await until(() => conv.queue.find((m) => m.text === 'del usuario')?.sent || !conv.queue.some((m) => m.text === 'del usuario'), 18000);
+  assert.ok(conv.queue.some((m) => m.from && !m.sent));
+  assert.doesNotMatch(tc.interrupt(id) || '', /Encargo/);
+  assert.ok(conv.queue.some((m) => m.from));
+  append(user(job));
+  await until(() => conv.messages.at(-2)?.from || conv.messages.at(-1)?.from);
+});

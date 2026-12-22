@@ -31,7 +31,7 @@ que la app enseña como un chat (o tal cual, en la vista de terminal).
 
 ## Presets
 
-Al abrir una pestaña eliges un preset, como los perfiles de Chrome (teclas `1`–`9`). También puedes abrirlo directamente desde el menú `⌄`. Cada preset tiene:
+Al abrir una pestaña eliges un preset, como los perfiles de Chrome (teclas `1`–`9`; `0` para Multitarea). También puedes abrirlo directamente desde el menú `⌄`. Cada preset tiene:
 - una cuenta opcional (si tienes varias): se abre en una ventana de esa cuenta, la que haya abierta o una nueva. Si se queda sin uso del plan, cambias la cuenta de esa ventana con su chip, como siempre («Duplicar» se queda en la ventana en la que estás);
 - carpeta de trabajo (de donde se carga su `CLAUDE.md`) y carpetas adicionales;
 - modelo, effort y modo de permisos propios;
@@ -40,6 +40,8 @@ Al abrir una pestaña eliges un preset, como los perfiles de Chrome (teclas `1`�
 - un mensaje de arranque opcional.
 
 Se crean, editan, reordenan y borran en Configuración → Presets, o con el lápiz de cada tarjeta.
+
+**Multitarea**, la tarjeta ancha de arriba, no es un preset más: es un chat que coordina a los demás. Le pides varias cosas a la vez y reparte cada una al preset que toca, en su propia pestaña, mientras sigues hablando con él. Las respuestas llegan una a una, según terminan, y ahí mismo contestas las preguntas, permisos y avisos de cada preset. El chat solo muestra la conversación, sin fichas de herramientas. No toca archivos ni ejecuta nada por su cuenta: solo habla con los presets. Encarga y abre pestañas sin pedir permiso (cada preset conserva los suyos), y cada encargo y cada respuesta gastan plan como un mensaje normal. Va con Sonnet y effort bajo. Sale sola al actualizar; si la borras, no vuelve. No funciona en incógnito.
 
 Presets iniciales:
 - **Trabajo:** la carpeta del proyecto de trabajo, con Chrome y un arranque que revisa el estado de sus repositorios y de Docker. Usa la cuenta de GitHub de trabajo para `git` y `gh`; el resto de pestañas, la de por defecto.
@@ -159,6 +161,7 @@ La primera vez que se abre (sin configuración previa) sale la **puesta a punto*
 
 - **Buscar en todo:** `Ctrl+K` (o el menú ⌄) abre un solo buscador para pestañas, presets, acciones, comandos `/`, conversaciones (también por lo que se dijo en ellas) y archivos de la carpeta. `Tab` filtra, `↑↓` y `Enter` eligen, y `Ctrl+Enter` lo abre en la otra mitad de la ventana. En la vista de terminal, `Ctrl+Shift+K`.
 - **Centro de atención:** la campana de arriba (o `Ctrl+J`; en la terminal, `Ctrl+Shift+J`) cuenta lo que espera tu respuesta y lo reúne en un panel: permisos, preguntas, planes y avisos de todas las pestañas de la ventana se contestan ahí, uno tras otro, sin cambiar de pestaña. También dice qué ha terminado, qué sigue trabajando y qué espera en otras ventanas. No gasta plan.
+- **Pestañas que trabajan juntas:** pídeselo a Claude con tus palabras («pregunta a la pestaña Servidor…», «reparte esto en dos pestañas»); con `@` eliges una pestaña abierta. Puede ver qué hacen las demás, leer su conversación, encargarles trabajo o abrir otras (también con un preset); la respuesta le llega sola al terminar y sigue con ella. Si la otra está ocupada, el encargo espera en su cola. Encima del cuadro de texto se ve a quién espera o para quién trabaja (clic para ir, ✕ para dejar de esperar). Ver y leer no pide permiso; encargar y abrir, según el modo de la pestaña. Cada encargo gasta plan como un mensaje tuyo; hay topes para que no se encarguen cosas en círculo. Los encargos a medias se pierden al reiniciar la app. Las de incógnito quedan fuera. Se apaga en Configuración («Las pestañas pueden trabajar entre ellas»).
 - **Línea de tiempo:** a la derecha del chat, una raya por cada mensaje tuyo (más larga si cambió archivos, roja si hubo errores). Al pasar el ratón se despliega con el texto, los archivos y los errores; un clic salta a ese punto, y el lápiz vuelve a ese mensaje para editarlo. `Alt+↑/↓` salta de un mensaje a otro. No sale con menos de dos mensajes ni si la ventana es estrecha.
 - Pestañas como Windows Terminal: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1…9`, clic central, arrastrar para reordenar y doble clic para renombrar. Si sueltas una pestaña fuera de la barra, se abre en una ventana nueva con su conversación (sigue trabajando); para devolverla, arrástrala a la barra de otra ventana. Al cerrar una ventana secundaria, sus pestañas vuelven a la principal, y al reiniciar todas se reabren en la principal.
 - Arriba a la derecha, el **teclado** (o `F1`, `/help`, o el menú) abre la lista de todos los atajos de la app, incluidos los globales que tengas configurados, y el **engranaje** (o `Ctrl+,`) abre la configuración.
@@ -211,6 +214,7 @@ npm start
 - `main.mjs`: ventana, bandeja, atajo global, configuración e IPC.
 - `terminals.mjs`: `claude` en una pseudoconsola por pestaña. `termchat.mjs`: su vista de chat (transcripción + hooks HTTP, cola, permisos, preguntas y planes).
 - `mcp-http.mjs`: servidor MCP mínimo por HTTP (WhatsApp para las pestañas).
+- `team.mjs`: encargos y respuestas entre pestañas.
 - `schedules.mjs`: tareas programadas.
 - `tests/`: pruebas (`npm test`).
 - `renderer/`: interfaz (`app.js`, `styles.css`, `parity.css`; `terminal.js` y `terminal.css` para la terminal).

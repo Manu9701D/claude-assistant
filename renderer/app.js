@@ -45,6 +45,7 @@ const I = {
   agent: '<svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3"/><path d="M4.5 16.5c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5"/></svg>',
   plug: '<svg viewBox="0 0 20 20"><path d="M7 2.5v4M13 2.5v4M5 6.5h10v3a5 5 0 0 1-10 0zM10 14.5v3"/></svg>',
   tool: '<svg viewBox="0 0 20 20"><path d="M12.5 3a4 4 0 0 0-3.8 5.2L3.5 13.4a1.5 1.5 0 0 0 2.1 2.1l5.2-5.2A4 4 0 0 0 16 6.5l-2.3 2.3-2.3-.2-.2-2.3L13.5 4z"/></svg>',
+  team: '<svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="9" height="7" rx="2"/><rect x="8.5" y="9.5" width="9" height="7" rx="2"/></svg>',
   spark: '<svg viewBox="0 0 20 20"><path d="M10 2.5v15M2.5 10h15M4.7 4.7l10.6 10.6M15.3 4.7 4.7 15.3"/></svg>',
   question: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 7.8a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.4M10 14.2v.2"/></svg>',
   plan: '<svg viewBox="0 0 20 20"><path d="M6 3.5h8a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 14 17.5H6A1.5 1.5 0 0 1 4.5 16V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M7.5 7.5h5M7.5 10.5h5M7.5 13.5h3"/></svg>',
@@ -134,6 +135,8 @@ const TOOL_META = {
   AskUserQuestion: ['question', 'Pregunta'], ExitPlanMode: ['plan', 'Plan'], EnterPlanMode: ['plan', 'Entrar en modo plan'],
   TaskCreate: ['list', 'Nueva tarea'], TaskUpdate: ['list', 'Actualizar tarea'], TaskList: ['list', 'Ver tareas'], TaskGet: ['list', 'Ver tarea'],
   TaskOutput: ['terminal', 'Salida de tarea'], TaskStop: ['terminal', 'Detener tarea'], ToolSearch: ['search', 'Buscar herramientas'],
+  'mcp__claude-assistant__pestanas_listar': ['team', 'Ver las pestañas'], 'mcp__claude-assistant__pestana_leer': ['team', 'Leer otra pestaña'],
+  'mcp__claude-assistant__pestana_enviar': ['team', 'Encargar a otra pestaña'], 'mcp__claude-assistant__pestana_abrir': ['team', 'Abrir pestaña con un encargo'],
   ListMcpResourcesTool: ['plug', 'Recursos MCP'], ReadMcpResourceTool: ['plug', 'Leer recurso MCP'],
 };
 function toolMeta(name) {
@@ -144,6 +147,12 @@ function toolMeta(name) {
   }
   return { icon: 'tool', label: name };
 }
+// Una pestaña de esta ventana por su identificador (o los 8 primeros, como los da team.mjs)
+const tabByRef = (ref) => (/^[0-9a-f-]{8,}$/.test(ref || '') ? [...state.convs.values()].find((c) => c.id.startsWith(ref)) : null);
+function goToRef(ref) {
+  const c = tabByRef(ref);
+  if (c) activateTab(c.id); else api.goToTab(ref); // en otra ventana (o ya cerrada)
+}
 const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 
 function toolPreview(b) {
@@ -151,6 +160,10 @@ function toolPreview(b) {
   const STATUS = { pending: 'pendiente', in_progress: 'en curso', completed: 'completada', deleted: 'eliminada' };
   if (b.name === 'TaskCreate') return i.subject || '';
   if (b.name === 'TaskUpdate') return `#${i.taskId}${i.status ? ' → ' + (STATUS[i.status] || i.status) : ''}`;
+  if (/__pestana_/.test(b.name)) {
+    const to = i.pestana ? tabByRef(i.pestana)?.title || i.pestana : i.titulo || i.preset || '';
+    return [to && `«${to}»`, i.mensaje].filter(Boolean).join(' · ');
+  }
   if (i.command) return i.description || i.command; // como Claude Code: la descripción del comando; el comando, al desplegar
   if (i.file_path) return baseName(i.file_path);
   if (i.notebook_path) return baseName(i.notebook_path);
@@ -1530,6 +1543,8 @@ function setHtml(el, html) {
 }
 let dragId = null;
 let tabsDirty = false;
+const teamNames = (list) => [...new Set(list.map((j) => `«${j.title}»`))].join(', ');
+const teamTip = (t) => [t.waiting.length && `Espera la respuesta de ${teamNames(t.waiting)}`, t.working.length && `Trabaja para ${teamNames(t.working)}`].filter(Boolean).join('\n');
 function renderTabs() {
   if (dragId) { tabsDirty = true; return; }
   tabsDirty = false;
@@ -1547,7 +1562,8 @@ function renderTabs() {
     else icon = `<span class="tab-icon">${sparkSvg()}</span>`;
     const title = tabTitle(id);
     const marks = (c?.incognito ? `<span class="tab-mark" title="De incógnito: se borra al cerrarla">${I.incognito}</span>` : '')
-      + (c?.remote ? `<span class="tab-mark" title="Se puede controlar desde el móvil">${I.phone}</span>` : '');
+      + (c?.remote ? `<span class="tab-mark" title="Se puede controlar desde el móvil">${I.phone}</span>` : '')
+      + (c?.team ? `<span class="tab-mark team" title="${esc(teamTip(c.team))}">${I.team}</span>` : '');
     // Cada pestaña conserva su elemento y solo cambia lo suyo: así no se reinician sus animaciones ni se
     // pierde el clic (o el nombre que se está escribiendo) porque otra pestaña haya cambiado
     let el = have.get(id);
@@ -1653,6 +1669,10 @@ function newTab(incognito = false) {
 // incognito: se borra al cerrarla (lo hereda del selector que sustituye)
 async function openSession({ presetId = null, cwd, replace, resume, title, here, incognito } = {}) {
   incognito ??= !resume && !!state.convs.get(replace)?.incognito;
+  if (presets().find((p) => p.id === presetId)?.multi) {
+    if (incognito) { toast('Multitarea no funciona de incógnito: esas pestañas no trabajan con otras.'); return null; }
+    localStorage.setItem(MULTI_SEEN, '1');
+  }
   const conv = await api.createTab({ presetId, cwd, resume, title, here, incognito });
   const preset = state.config.presets?.find((p) => p.id === presetId);
   // Preset con otra cuenta: se ha abierto en una ventana de esa cuenta
@@ -1990,8 +2010,9 @@ function showView() {
   if (terminal) runTermHidden(c);
   const empty = !c || (c.messages.length === 0 && !c.busy);
   $('#main').classList.toggle('is-empty', empty);
-  input.placeholder = empty ? (c?.preset ? `${c.preset.name}: ¿en qué te ayudo?` : '¿En qué te puedo ayudar?') : c.busy ? 'Escribe para añadir instrucciones; se enviarán en cuanto Claude pueda…' : idleHint(c);
-  if (empty) $('#greeting').textContent = greeting();
+  $('#main').classList.toggle('is-multi', !!current()?.multi);
+  input.placeholder = empty ? (c?.multi ? '¿Qué repartimos?' : c?.preset ? `${c.preset.name}: ¿en qué te ayudo?` : '¿En qué te puedo ayudar?') : c.busy ? 'Escribe para añadir instrucciones; se enviarán en cuanto Claude pueda…' : idleHint(c);
+  if (empty) { $('#greeting').textContent = greeting(); renderSuggestions(!!c?.multi); }
   const wp = $('#welcome-preset');
   wp.innerHTML = c?.preset ? `${presetAvatar(c.preset, 'wp-avatar')}<span>${esc(c.preset.name)}</span>` : '';
   wp.hidden = !c?.preset;
@@ -2006,7 +2027,12 @@ function showView() {
   updateToBottom();
 }
 
-$('#suggestions').innerHTML = SUGGESTIONS.map((s, i) => `<button class="suggestion" data-i="${i}">${I[s.icon]}${esc(s.text)}</button>`).join('');
+// En Multitarea no hay ejemplos (dependen de los presets de cada uno): se explica qué hace
+function renderSuggestions(multi) {
+  setHtml($('#suggestions'), multi ? '<p class="multi-hint">Pide varias cosas a la vez y sigue hablando. Cada una va a su preset, en su propia pestaña, y aquí te llegan sus preguntas, permisos y resultados.</p>'
+    : SUGGESTIONS.map((s, i) => `<button class="suggestion" data-i="${i}">${I[s.icon]}${esc(s.text)}</button>`).join(''));
+}
+renderSuggestions(false);
 $('#suggestions').addEventListener('click', (e) => {
   const b = e.target.closest('.suggestion');
   if (!b) return;
@@ -2191,6 +2217,17 @@ function renderStats(s) {
   return `<span class="stats">${parts.join(' · ')}</span>`;
 }
 
+// Mensaje llegado de otra pestaña: quién lo manda (clic: ir a ella) y el texto, plegado si es largo
+const TEAM_KIND = { Encargo: 'Encargo de', Respuesta: 'Respuesta de', Aviso: 'Aviso sobre' };
+function teamPartHtml(p, key, slim) {
+  const who = `<button type="button" class="team-who" data-action="go-tab" data-ref="${esc(p.tab)}" title="Ir a esa pestaña">«${esc(p.title)}»</button>`;
+  const head = `${I.team}<span class="team-kind">${TEAM_KIND[p.kind]}</span>${who}`;
+  const long = slim || p.text.length > 320 || p.text.split('\n').length > 5;
+  const cls = `team-card ${p.kind === 'Encargo' ? 'job' : p.kind === 'Aviso' ? 'warn' : 'reply'}`;
+  if (!long) return `<div class="${cls}"><div class="team-head">${head}</div><div class="md">${md(p.text)}</div></div>`;
+  return `<details class="${cls}" data-key="${key}"${state.openKeys.has(key) ? ' open' : ''}><summary class="team-head">${head}${I.chevron}<span class="team-peek">${esc(p.text.replace(/[#*`|]+/g, '').slice(0, 260))}</span></summary><div class="md">${md(p.text)}</div></details>`;
+}
+
 function messageHtml(c, m, i, isLast) {
   viewNow = viewOf(c);
   const cls = `msg${isLast ? ' last' : ''}`;
@@ -2202,6 +2239,7 @@ function messageHtml(c, m, i, isLast) {
         <summary>${I.bolt}<span>Arranque automático${c.preset ? ` de ${esc(c.preset.name)}` : ''}</span>${I.chevron}</summary>
         <div class="auto-text">${esc(m.text)}</div></details></div>`;
     }
+    if (m.from) return `<div class="${cls} msg-team" data-i="${i}">${m.from.map((p, j) => teamPartHtml(p, `${i}-team${j}`, c.multi)).join('')}</div>`;
     const isCmd = m.text.startsWith('/');
     return `<div class="${cls} msg-user" data-i="${i}">${imgs}${m.text ? `<div class="bubble${isCmd ? ' cmd' : ''}">${esc(m.text)}</div>` : ''}
       <div class="msg-actions">${branchNav(c, m, i)}${c.terminal && !m.old && rewindable(m) ? `<button class="icon-btn sm" data-action="edit-msg" title="Editar (vuelve a este mensaje, como /rewind)">${I.pencil}</button>` : ''}<button class="icon-btn sm" data-action="copy-msg" title="Copiar">${I.copy}</button></div></div>`;
@@ -2212,6 +2250,7 @@ function messageHtml(c, m, i, isLast) {
   const blockHtml = (b, j) => {
     if (b.type === 'text') return `<div class="md">${md(b.text)}</div>`;
     if (b.type === 'thinking') {
+      if (c.multi) return '';
       const key = `${i}-th${j}`;
       return `<details class="thinking" data-key="${key}"${openAttr(key, 'think')}><summary>${I.brain}<span>Pensamiento</span>${I.chevron}</summary><div class="md">${md(b.text)}</div></details>`;
     }
@@ -2229,7 +2268,7 @@ function messageHtml(c, m, i, isLast) {
   if (head.some((b) => b.type === 'tool')) {
     let seg = [];
     const flush = (last) => {
-      if (seg.some(({ b }) => b.type === 'tool')) body += processHtml(seg, `${i}-p${seg[0].j}`, live && last);
+      if (c.multi) { /* Multitarea: solo la charla; el detalle, en la vista de terminal */ } else if (seg.some(({ b }) => b.type === 'tool')) body += processHtml(seg, `${i}-p${seg[0].j}`, live && last);
       else seg.forEach(({ b, j }) => { body += blockHtml(b, j); });
       seg = [];
     };
@@ -2250,7 +2289,7 @@ function messageHtml(c, m, i, isLast) {
     body += `<div class="msg-actions"><button class="icon-btn sm" data-action="copy-msg" title="Copiar respuesta">${I.copy}</button>`
       + `<button class="icon-btn sm${speaking === m ? ' on' : ''}" data-action="speak-msg" title="${speaking === m ? 'Dejar de leer' : 'Leer en voz alta'}">${I.speaker}</button>`
       + (canRetry ? `<button class="icon-btn sm" data-action="retry-msg" title="Reintentar (vuelve al último mensaje, como /rewind, y lo manda otra vez)">${I.retry}</button>` : '')
-      + `${renderStats(m.stats)}</div>`;
+      + `${c.multi ? '' : renderStats(m.stats)}</div>`;
   }
   if (!body) return `<div class="${cls} msg-assistant empty" data-i="${i}"></div>`;
   return `<div class="${cls} msg-assistant" data-i="${i}">${body}</div>`;
@@ -2314,7 +2353,7 @@ function updateWorking() {
   const runningTool = last.blocks.findLast((b) => b.type === 'tool' && b.result === undefined);
   let label = 'Pensando…';
   if (waiting) label = 'Esperando tu respuesta…';
-  else if (runningTool) label = `${toolMeta(runningTool.name).label}…`;
+  else if (runningTool && !c.multi) label = `${toolMeta(runningTool.name).label}…`;
   const labelEl = workingEl.querySelector('.shimmer');
   if (labelEl.textContent !== label) labelEl.textContent = label;
 }
@@ -2417,6 +2456,7 @@ thread.addEventListener('click', (e) => {
   if (tf?.dataset.openFile) { openToolFile(tf.dataset.openFile, tf.dataset.tab, Number(tf.dataset.line) || undefined); return; }
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
+  if (btn.dataset.action === 'go-tab') { e.preventDefault(); goToRef(btn.dataset.ref); return; }
   if (btn.dataset.action === 'speak-msg') { speak(shownMessages(current())[btn.closest('.msg').dataset.i]); return; }
   if (btn.dataset.action === 'retry-msg') { retryLast(current()); return; }
   if (btn.dataset.action === 'result-app') { api.openPath(btn.dataset.path); return; }
@@ -2487,7 +2527,22 @@ scroller.addEventListener('scroll', updateToBottom);
 $('#to-bottom').addEventListener('click', () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }));
 
 // ---------- Peticiones: permisos, preguntas y planes ----------
+// Encargos a otra pestaña: a cuál van (y con qué acceso) y el texto, en vez de los datos en crudo
+function teamAsk(p) {
+  const kind = /^mcp__claude-assistant__pestana_(enviar|abrir)$/.exec(p.toolName || '')?.[1];
+  if (!kind) return null;
+  const i = p.input || {};
+  if (kind === 'abrir') {
+    return { title: `¿Abrir una pestaña${i.titulo ? ` «${i.titulo}»` : ''} con este encargo?`, sub: [i.preset && `Preset «${i.preset}»`, i.carpeta].filter(Boolean).join(' · '), text: i.mensaje };
+  }
+  const name = String(i.pestana || '').trim().toLowerCase();
+  const t = tabByRef(i.pestana) || [...state.convs.values()].find((c) => c.terminal && String(c.title).toLowerCase() === name);
+  return { title: `¿Encargar esto a «${t?.title || i.pestana}»?`, sub: t?.permissionMode === 'bypassPermissions' ? 'Esa pestaña tiene acceso total: lo hará sin preguntarte.' : t ? '' : 'Está en otra ventana.', text: i.mensaje };
+}
+
 function permissionBody(p) {
+  const team = teamAsk(p);
+  if (team) return `<div class="team-ask">${esc(team.text || '')}</div>`;
   const b = { name: p.toolName, input: p.input };
   return toolInputHtml(b);
 }
@@ -2496,6 +2551,8 @@ function permissionBody(p) {
 function promptHtml(p, id) {
   if (p.kind === 'permission') {
     const meta = toolMeta(p.toolName);
+    const team = teamAsk(p);
+    if (team) p = { ...p, title: team.title, description: team.sub, alwaysLabel: 'Sí, y no volver a preguntar por esto' };
     const opts = [
       `<button class="opt" data-act="allow"><kbd>1</kbd><span>Sí</span></button>`,
       p.canAlways ? `<button class="opt" data-act="always"><kbd>2</kbd><span>${esc(p.alwaysLabel)}</span></button>` : '',
@@ -2959,15 +3016,39 @@ async function stopBgFromMenu(c, task) {
 }
 $('#bg-btn').addEventListener('click', () => openBgMenu());
 
+// ---------- Trabajo entre pestañas ----------
+// A quién espera esta pestaña y para quién trabaja (team.mjs), encima del cuadro de texto
+function renderTeam() {
+  const t = current()?.team;
+  setHtml($('#team'), !t ? '' : t.waiting.map((j) => `<span class="team-pill${j.done ? ' done' : ''}">${j.done ? I.check : '<span class="tab-spinner"></span>'}<span>${j.done ? 'Ya ha respondido' : 'Esperando a'}</span><button type="button" class="team-who" data-ref="${esc(j.tab)}" title="Ir a esa pestaña">«${esc(j.title)}»</button><button type="button" class="icon-btn xs" data-cancel-job="${esc(j.id)}" title="Dejar de esperar su respuesta">${I.x}</button></span>`).join('')
+    + t.working.map((j) => `<span class="team-pill">${I.team}<span>Trabaja para</span><button type="button" class="team-who" data-ref="${esc(j.tab)}" title="Ir a esa pestaña: su respuesta le llegará sola">«${esc(j.title)}»</button></span>`).join(''));
+}
+$('#team').addEventListener('click', (e) => {
+  const go = e.target.closest('[data-ref]');
+  if (go) { goToRef(go.dataset.ref); return; }
+  const x = e.target.closest('[data-cancel-job]');
+  if (x) api.cancelJob(x.dataset.cancelJob);
+});
+api.onTeam(({ convId, team }) => {
+  const c = state.convs.get(convId);
+  if (!c) return;
+  c.team = team;
+  renderTabs();
+  if (convId === state.activeId) renderTeam();
+});
+api.onRunTab(({ convId }) => { const c = state.convs.get(convId); if (c) runTermHidden(c); });
+
 // ---------- Cola de mensajes ----------
+const queuedText = (m) => (m.from ? m.from.map((p) => `${TEAM_KIND[p.kind]} «${p.title}»: ${p.text}`).join('\n') : m.text);
 function renderQueue() {
   const c = current();
+  renderTeam();
   const q = c?.queue || [];
   const box = $('#queue');
   const old = new Set([...box.querySelectorAll('.queued')].map((el) => el.dataset.id)); // solo entran animados los nuevos
   const now = c?.asking ? '<span class="q-wait">Espera a tu respuesta</span>'
     : `<button type="button" class="q-now" data-send-now title="Interrumpe a Claude para que la lea ya (${K('Ctrl+Enter')})">${I.bolt}<span>Enviar ya</span></button>`;
-  const html = q.map((m) => `<div class="queued" data-id="${esc(m.id)}">${I.clock}<span class="q-text-sm" title="${esc(m.text)}">${esc(m.text || '(imagen)')}</span>${now}<button type="button" class="icon-btn xs" data-unqueue="${esc(m.id)}" title="Quitar de la cola y editar">${I.x}</button></div>`).join('');
+  const html = q.map((m) => `<div class="queued" data-id="${esc(m.id)}">${I.clock}<span class="q-text-sm" title="${esc(queuedText(m))}">${esc(queuedText(m) || '(imagen)')}</span>${now}<button type="button" class="icon-btn xs" data-unqueue="${esc(m.id)}" title="Quitar de la cola y editar">${I.x}</button></div>`).join('');
   if (setHtml(box, html)) for (const el of box.children) el.classList.toggle('enter', !old.has(el.dataset.id));
 }
 
@@ -3353,7 +3434,12 @@ function updateAc() {
       if (!c) return;
       const res = await api.suggestFiles(c.id, at[3]);
       if (ac.kind !== 'at') return;
-      ac.items = res.map((r) => ({ icon: r.dir ? I.folder : I.file, label: r.rel + (r.dir ? '/' : ''), desc: r.dir ? 'carpeta' : '', value: r.rel, dir: r.dir }));
+      // Las otras pestañas, por su nombre: Claude las ve con sus herramientas pestana_*
+      const q = at[3].toLowerCase();
+      const tabs = state.config?.tabTeam === false || c.incognito ? [] : [...state.convs.values()]
+        .filter((x) => x.id !== c.id && x.terminal && !x.incognito && (x.title || '').toLowerCase().includes(q)).slice(0, q ? 5 : 4)
+        .map((x) => ({ icon: I.team, label: x.title, desc: x.busy ? 'pestaña · trabajando' : 'pestaña', tab: x.id }));
+      ac.items = tabs.concat(res.map((r) => ({ icon: r.dir ? I.folder : I.file, label: r.rel + (r.dir ? '/' : ''), desc: r.dir ? 'carpeta' : '', value: r.rel, dir: r.dir })));
       ac.index = 0;
       renderAc();
     }, 70);
@@ -3373,7 +3459,7 @@ function acceptAc(runIfComplete) {
     if (runIfComplete && (!it.hasArgs || it.optionalArgs)) submit(); // como en la terminal: Enter ejecuta si el argumento es opcional
     return;
   }
-  const text = it.dir ? `@${/\s/.test(it.value) ? `"${it.value}/` : `${it.value}/`}` : mentionFor(it.value);
+  const text = it.tab ? `la pestaña «${it.label.replace(/[«»]/g, '')}» (${it.tab.slice(0, 8)}) ` : it.dir ? `@${/\s/.test(it.value) ? `"${it.value}/` : `${it.value}/`}` : mentionFor(it.value);
   input.setRangeText(text, ac.start, ac.end, 'end');
   autosize();
   if (it.dir) updateAc(); else closeAc();
@@ -4001,6 +4087,7 @@ async function openSettings(tab = 'general') {
   settingsExt = structuredClone(cfg.ext || {});
   form.blankBare.checked = cfg.blankBare !== false;
   form.autoPreview.checked = cfg.autoPreview !== false;
+  form.tabTeam.checked = cfg.tabTeam !== false;
   $('#ext-q').value = toolsQuery.global = '';
   $('#settings-msg').textContent = '';
   syncSecretRows();
@@ -4259,6 +4346,7 @@ form.addEventListener('submit', async (e) => {
     ext: settingsExt,
     blankBare: form.blankBare.checked,
     autoPreview: form.autoPreview.checked,
+    tabTeam: form.tabTeam.checked,
     ...clears,
   };
   if (form.apiKey.value) patch.apiKey = form.apiKey.value;
@@ -4431,13 +4519,31 @@ const shortPath = (p) => {
   return (IS_WIN ? '' : '/') + parts.join(SEP);
 };
 
+// Multitarea va aparte, encima: no es un preset más, reparte entre los demás
+const MULTI_SEEN = 'multitarea-usada';
+function multiHeroHtml(p) {
+  const others = presets().filter((x) => !x.multi);
+  return `<div class="preset-card hero" tabindex="0" role="button" data-preset="${esc(p.id)}" style="--c:${esc(p.color)}">
+    ${presetAvatar(p, 'pc-avatar')}
+    <span class="ph-text">
+      <span class="pc-name">${esc(p.name)}<span class="ph-tag">${localStorage.getItem(MULTI_SEEN) ? 'Coordina' : 'Nuevo'}</span></span>
+      <span class="pc-desc">${esc(p.description || '')}</span>
+    </span>
+    ${others.length ? `<span class="ph-team" aria-hidden="true"><i></i>${others.slice(0, 6).map((x) => presetAvatar(x, 'ph-mini')).join('')}${others.length > 6 ? `<b>+${others.length - 6}</b>` : ''}</span>` : ''}
+    <kbd class="ph-key">0</kbd>
+    <button type="button" class="pc-edit icon-btn sm" data-edit="${esc(p.id)}" title="Editar preset">${I.pencil}</button>
+  </div>`;
+}
+
 function renderPicker() {
-  const list = presets();
+  const list = presets().filter((p) => !p.multi);
   const name = state.config?.userName?.trim();
   $('#picker-title').textContent = name ? `¿Con qué empezamos, ${name}?` : '¿Con qué empezamos?';
   const incog = !!current()?.incognito;
   $('#picker-incog').checked = incog;
   $('#picker').classList.toggle('incog', incog);
+  const multi = !incog && presets().find((p) => p.multi); // de incógnito no: esas pestañas no trabajan con otras
+  $('#picker-multi').innerHTML = multi ? multiHeroHtml(multi) : '';
   $('#preset-grid').innerHTML = list.map((p, i) => {
     const tags = [p.desktop && (IS_WIN || IS_MAC) ? `${I.terminal}Apps` : '', p.whatsapp ? `${I.terminal}WhatsApp` : '', p.chrome ? `${I.chrome}Chrome${p.chromeAsk ? ' · pregunta' : ''}` : '', p.startupPrompt?.trim() ? `${I.bolt}Arranque` : '', p.addDirs?.length ? `${I.folder}+${p.addDirs.length}` : ''].filter(Boolean);
     return `<div class="preset-card" tabindex="0" role="button" data-preset="${esc(p.id)}" style="--c:${esc(p.color)}">
@@ -4477,7 +4583,7 @@ $('#picker-incog').addEventListener('change', (e) => {
   renderPicker();
   renderTabs();
 });
-$('#preset-grid').addEventListener('click', (e) => {
+for (const box of [$('#picker-multi'), $('#preset-grid')]) box.addEventListener('click', (e) => {
   const edit = e.target.closest('[data-edit]');
   if (edit) { e.stopPropagation(); return openPresetEditor(presets().find((p) => p.id === edit.dataset.edit)); }
   const card = e.target.closest('.preset-card');
@@ -4485,11 +4591,11 @@ $('#preset-grid').addEventListener('click', (e) => {
   if (card.hasAttribute('data-add')) return openPresetEditor(null);
   return pickPreset(card.dataset.preset);
 });
-$('#preset-grid').addEventListener('keydown', (e) => {
+$('#picker').addEventListener('keydown', (e) => {
   const card = e.target.closest('.preset-card');
   if (!card) return;
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); }
-  const cards = [...$('#preset-grid').querySelectorAll('.preset-card')];
+  const cards = [...$('#picker').querySelectorAll('.preset-card')];
   const i = cards.indexOf(card);
   if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); cards[(i + 1) % cards.length].focus(); }
   if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); cards[(i - 1 + cards.length) % cards.length].focus(); }
@@ -5429,8 +5535,8 @@ document.addEventListener('keydown', (e) => {
   // En los Mac, las F se pulsan con fn: también ⌘/ (atajos) y ⌘G / ⌘⇧G (siguiente / anterior al buscar)
   if ((e.key === 'F1' && !e.ctrlKey && !e.altKey) || (IS_MAC && e.metaKey && (e.key === '/' || e.key === '?'))) { e.preventDefault(); showHelp(); return; }
   // En el selector de presets, 1–9 elige directamente
-  if (current()?.picker && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-9]$/.test(e.key) && !document.querySelector('dialog[open]')) {
-    const p = presets()[Number(e.key) - 1];
+  if (current()?.picker && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9]$/.test(e.key) && !document.querySelector('dialog[open]')) {
+    const p = e.key === '0' ? !current().incognito && presets().find((x) => x.multi) : presets().filter((x) => !x.multi)[Number(e.key) - 1];
     if (p) { e.preventDefault(); pickPreset(p.id); }
     return;
   }

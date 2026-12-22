@@ -53,7 +53,7 @@ function timelineOf(messages) {
   messages.forEach((m, i) => {
     if (m.role === 'user') {
       if (m.auto) return;
-      turns.push({ i, text: String(m.text || '').trim() || (m.images?.length ? 'Imagen' : ''), files: [], errors: [] });
+      turns.push({ i, text: String(m.from ? m.from.map((p) => `«${p.title}»: ${p.text}`).join(' ') : m.text || '').trim() || (m.images?.length ? 'Imagen' : ''), files: [], errors: [] });
       return;
     }
     const t = turns.at(-1);

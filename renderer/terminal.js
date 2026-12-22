@@ -416,7 +416,7 @@ function openRewind() {
   if (!msgs.length) { toast('Todavía no hay mensajes a los que volver.'); return; }
   const line = (s) => { const t = rewindText(s); return t.length > 90 ? t.slice(0, 89) + '…' : t; };
   openPopover($('#composer'), 'Rewind · volver al punto anterior a…', [
-    ...msgs.map((m) => ({ title: line(m.text), msg: m })),
+    ...msgs.map((m) => ({ title: line(m.from ? `«${m.from[0].title}»: ${m.from[0].text}` : m.text), msg: m })),
     { title: '(actual)', selected: true },
   ], (it) => { if (it.msg) termRewind(c, it.msg); }, 'above');
 }
@@ -680,23 +680,60 @@ function dialogChanged(id) {
 
 // Contesta moviendo la marca hasta la opción (comprobando que llega) y pulsando Enter; en las listas de
 // casillas, Espacio la marca y Enter confirma
+// Pulsa y dice si el aviso se ha ido. Claude Code descarta a veces la tecla (2.1.355, el de carpetas nuevas): le quita
+// la marca «❯» medio segundo y lo deja igual, con la marca en la primera, hasta que alguien se mueve por la lista
+async function pressDialog(id, key) {
+  const bare = () => termScreen(id).join('').replace(/[❯\s]/g, '');
+  const before = bare();
+  api.ptyWrite(id, key);
+  for (let same = 0, other = 0, i = 0; same < 5 && i < 24; i++) {
+    await sleep(150);
+    if (bare() !== before) { if (++other === 2) return true; continue; }
+    other = 0;
+    const d = readDialog(termScreen(id));
+    same = d && markOf(d) >= 0 ? same + 1 : 0;
+  }
+  return false;
+}
 async function answerDialog(id, label, n) {
   const t = terms.get(id);
   if (!t || driving.has(id)) return false;
   driving.add(id);
+  const move = async (key, at) => {
+    api.ptyWrite(id, key);
+    for (let j = 0; j < 20; j++) {
+      await sleep(40);
+      const e = readDialog(termScreen(id));
+      if (e && markOf(e) !== at) break;
+    }
+  };
   try {
+    let blank = 0, tries = 0, moved = true, key = '';
     for (let i = 0; i < 60; i++) {
       const d = readDialog(termScreen(id));
       const at = d ? markOf(d) : -1;
       // La que se pulsó: la misma etiqueta y, si se repite, la misma posición
       const to = !d ? -1 : d.options[n]?.label === label ? n : d.options.findIndex((o) => o.label === label);
-      if (at < 0 || to < 0) return false;
-      if (at === to) { api.ptyWrite(id, d.multi ? ' ' : '\r'); await sleep(350); return true; }
-      api.ptyWrite(id, to > at ? '\x1b[B' : '\x1b[A');
-      for (let j = 0; j < 20; j++) {
-        await sleep(40);
-        const e = readDialog(termScreen(id));
-        if (e && markOf(e) !== at) break;
+      // A medio pintar (también tras una flecha descartada) se espera; si acaba siendo otro aviso, ese no se contesta
+      if (at < 0 || to < 0 || (key && d.key !== key)) {
+        if (blank++ === 10) return false;
+        await sleep(150);
+        continue;
+      }
+      blank = 0;
+      key = d.key;
+      if (at === to && !moved && d.options.length > 1) { // segundo intento: como a mano, sale de la opción y vuelve
+        moved = true;
+        await move(at ? '\x1b[A' : '\x1b[B', at);
+      } else if (at === to) {
+        // Donde se marca con Espacio la pantalla cambia al momento y repetir desmarcaría
+        if (await pressDialog(id, d.multi ? ' ' : '\r')) return true;
+        if (d.multi) return false;
+        if (++tries === 2) return false;
+        moved = false;
+      } else {
+        moved = true;
+        await move(to > at ? '\x1b[B' : '\x1b[A', at);
       }
     }
     return false;

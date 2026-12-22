@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { PREVIEW_EXT, extOf } from './docview.mjs';
+import { parseTeam } from './team.mjs';
 
 const PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 const POLL_MS = 250; // mientras no se conoce el archivo o tras /clear; con fs.watch, solo de respaldo (×4)
@@ -385,7 +386,8 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     closeReply(t);
     if (t.branchAt?.at === t.conv.messages.length) extra = { ...extra, prev: t.branchAt.prev };
     t.branchAt = null;
-    t.conv.messages.push({ role: 'user', id: crypto.randomUUID(), text, images, ...extra });
+    const from = parseTeam(text); // llegado de otra pestaña (team.mjs)
+    t.conv.messages.push({ role: 'user', id: crypto.randomUUID(), text, images, ...(from ? { from } : {}), ...extra });
     // Lo que estaba en la cola ya lo ha recogido Claude (si Claude Code lo ha retocado, p. ej. una imagen
     // como [Image #1], es el primero de los que ya tenía en su cola)
     const q = t.conv.queue;
@@ -804,6 +806,13 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     read(t);
   }
 
+  // Lee la conversación de una pestaña reabierta que aún no se ha mirado (sin lanzar Claude Code)
+  function load(id) {
+    const t = tabs.get(id);
+    if (!t || t.timer || t.conv.messages.length || !t.conv.resume) return;
+    try { read(t); } catch {}
+  }
+
   // Claude Code no ha podido arrancar: se dice en el chat (lo que espera en la cola sigue ahí, con su ✕)
   function fail(id, text) {
     const t = tabs.get(id);
@@ -895,6 +904,8 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
   // la transcripción (addUser). Esperan en la nuestra: lo escrito con un diálogo en pantalla (permiso,
   // pregunta, plan: se teclearía en él) o mientras arranca, y los comandos (/x, !), hasta que acabe
   const typedLater = (m) => /^[/!]/.test(m.text);
+  const isJob = (m) => !!m.from?.some((p) => p.kind === 'Encargo');
+  const isLoose = (m) => !m.sent && !typedLater(m) && !m.from; // lo de otras pestañas va suelto, con su cabecera
   const GAP = 900; // entre dos mensajes tecleados (más seguidos, Claude Code pierde el Enter del segundo)
   const IMG_TAIL = /\s*("[^"]*claude-assistant-[0-9a-f]{8}\.\w+"|\S*claude-assistant-[0-9a-f]{8}\.\w+)$/; // imagen de send
   const IMG_GAP = 400; // entre imágenes pegadas (Claude Code lee cada archivo antes de la siguiente)
@@ -923,7 +934,8 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
       }, 8000);
       return;
     }
-    const next = q.find((m) => !m.sent);
+    // Un encargo de otra pestaña espera a que acabe el turno, sin retener lo que escriba el usuario
+    const next = q.find((m) => !m.sent && !(t.conv.busy && isJob(m)));
     if (!next || (t.conv.busy && typedLater(next))) return;
     const wait = GAP - (Date.now() - (t.typedAt || 0));
     if (wait > 0) { t.drainTimer = setTimeout(() => pump(t), wait); return; }
@@ -932,7 +944,7 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     t.typedAt = Date.now();
     deliver(t, next.text);
     flush(t, true);
-    if (q.some((m) => !m.sent)) t.drainTimer = setTimeout(() => pump(t), t.conv.busy ? GAP : 3000);
+    if (q.some((m) => !m.sent && !(t.conv.busy && isJob(m)))) t.drainTimer = setTimeout(() => pump(t), t.conv.busy ? GAP : 3000);
   }
 
   // Teclea un mensaje en la terminal y lo envía con Enter
@@ -998,7 +1010,8 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     if (!full) return;
     // Mientras trabaja (o mientras arranca, o justo tras otro: se pegaría en el mismo), a la cola (ver pump)
     if (t.conv.busy || !t.ready || t.pending.size || t.conv.asking || t.conv.queue.length || t.cmds.length || Date.now() - (t.typedAt || 0) < GAP) {
-      t.conv.queue.push({ id: crypto.randomUUID(), text: full });
+      const from = parseTeam(full);
+      t.conv.queue.push({ id: crypto.randomUUID(), text: full, ...(from ? { from } : {}) });
       flush(t, true);
       pump(t);
       return;
@@ -1058,7 +1071,7 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     const t = tabs.get(id);
     if (!t?.conv.queue.length || t.conv.asking) return false; // con un aviso en pantalla, lo contestaría
     clearTimeout(t.drainTimer);
-    const loose = t.conv.queue.filter((m) => !m.sent && !typedLater(m));
+    const loose = t.conv.queue.filter(isLoose);
     if (loose.length > 1) {
       loose[0].text = loose.map((m) => m.text).join('\n\n');
       t.conv.queue = t.conv.queue.filter((m) => !loose.includes(m) || m === loose[0]);
@@ -1067,7 +1080,7 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     else if (t.pending.size) write(id, '\x1b');
     else {
       const go = () => {
-        const m = t.conv.queue.find((x) => !x.sent && !typedLater(x));
+        const m = t.conv.queue.find(isLoose);
         if (m) { m.sent = true; t.typedAt = Date.now(); deliver(t, m.text); flush(t, true); }
         setTimeout(() => { write(id, '\x18'); setTimeout(() => write(id, '\x13'), 100); }, m ? 500 : 0);
       };
@@ -1086,8 +1099,9 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     // Lo que ya estaba en la cola de Claude Code lo manda él al cortar, como en la terminal; lo demás
     // vuelve al cuadro de texto
     clearTimeout(t.drainTimer);
-    const returned = t.conv.queue.filter((m) => !m.sent).map((m) => m.text).filter(Boolean).join('\n\n');
-    t.conv.queue = t.conv.queue.filter((m) => m.sent);
+    // (lo de otras pestañas no: sigue en la cola)
+    const returned = t.conv.queue.filter((m) => !m.sent && !m.from).map((m) => m.text).filter(Boolean).join('\n\n');
+    t.conv.queue = t.conv.queue.filter((m) => m.sent || m.from);
     flush(t, true);
     return returned;
   }
@@ -1124,5 +1138,5 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     server.close();
   }
 
-  return { hookSettings, attach, start, stop, fail, hold, dialog, setBusy, command, send, sendNow, interrupt, rewind, unqueue, backgroundStopped, respond, noteOpened, fileBase, detach, close, has: (id) => tabs.has(id) };
+  return { hookSettings, attach, load, start, stop, fail, hold, dialog, setBusy, command, send, sendNow, interrupt, rewind, unqueue, backgroundStopped, respond, noteOpened, fileBase, detach, close, has: (id) => tabs.has(id) };
 }

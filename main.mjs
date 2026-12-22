@@ -17,6 +17,7 @@ import { createSearch } from './search.mjs';
 import { createIncognito } from './incognito.mjs';
 import { readMcpb, installMcpb, removeMcpbDir } from './mcpb.mjs';
 import { createBrowser, BROWSER_PARTITION } from './browser.mjs';
+import { createTeam, multiNote, multiPreset } from './team.mjs';
 import { createHttpMcp } from './mcp-http.mjs';
 import { createUnixJobs } from './unix-jobs.mjs';
 import { readOutput, stopTask } from './bgtasks.mjs';
@@ -112,6 +113,7 @@ const DEFAULTS = {
   schedules: [],           // tareas programadas (ver schedules.mjs)
   blankBare: true,         // pestañas en blanco (sin preset, para dudas generales): sin conectores MCP ni plugins
   splitAt: 0.5,            // parte de la ventana que queda a la izquierda al dividirla (se arrastra)
+  tabTeam: true,           // las pestañas pueden verse y encargarse trabajo (team.mjs)
   autoPreview: true,       // los documentos que Claude crea o cambia (Word, Excel, PDF, HTML…) se abren solos en el panel lateral
   ext: {},                 // conectores, skills y plugins apagados en todas las pestañas: { mcp|skills|plugins: { nombre: false } } (ver extOff)
 };
@@ -121,7 +123,7 @@ const HOME = os.homedir();
 // propios (vacío = el general), carpetas extra, Claude in Chrome, instrucciones añadidas y un mensaje de arranque opcional.
 const personal = fs.existsSync(path.join(__dirname, 'personal.mjs')) ? await import('./personal.mjs') : {};
 // Las copias para otros traen el de automejora (mejoras.mjs)
-const DEFAULT_PRESETS = personal.DEFAULT_PRESETS || [selfPreset(DATA_DIR)];
+const DEFAULT_PRESETS = [multiPreset(DATA_DIR), ...(personal.DEFAULT_PRESETS || [selfPreset(DATA_DIR)])];
 // Código de la app instalada (boot.mjs lo pasa al arrancar con la versión mejorada, que está en otra carpeta)
 const ORIGINAL_DIR = process.env.CA_APP_ORIGINAL || __dirname;
 
@@ -149,7 +151,7 @@ if (!Array.isArray(config.presets)) {
   const seeded = new Set(config.presetsSeeded || ['trabajo', 'servidores', 'local', 'assist']);
   const nuevos = DEFAULT_PRESETS.filter((p) => !seeded.has(p.id));
   for (const p of nuevos) {
-    if (!config.presets.some((q) => q.id === p.id)) config.presets.push(structuredClone(p));
+    if (!config.presets.some((q) => q.id === p.id)) config.presets[p.multi ? 'unshift' : 'push'](structuredClone(p)); // Multitarea, la primera
   }
   if (nuevos.length || !config.presetsSeeded) {
     config.presetsSeeded = DEFAULT_PRESETS.map((p) => p.id).concat([...seeded]).filter((v, i, a) => a.indexOf(v) === i);
@@ -728,8 +730,10 @@ function claudeChanged(file) {
 function sessionEvent(event, payload) {
   assist.onEvent(event, payload);
   if (event === 'chat:done') {
+    // Trabajo entre pestañas: su respuesta va a la que lo encargó, y se avisa cuando acaba esa
+    const forTab = team.done(payload.convId);
     // Las de una tarea programada avisan con su propio texto (y su interruptor)
-    if (!schedules.done(payload.convId, terminals.get(payload.convId)) && !assist.owns(payload.convId)) notify('done', 'Claude ha terminado', payload.title, payload.convId);
+    if (!schedules.done(payload.convId, terminals.get(payload.convId)) && !forTab && !assist.owns(payload.convId)) notify('done', 'Claude ha terminado', payload.title, payload.convId);
     refreshUsageSoon(payload.convId);
   } else if (event === 'usage:rate') {
     onRateLimit(payload.info, payload.convId);
@@ -808,7 +812,9 @@ const terminals = createTerminals({
     // No arranca (en el chat y en errores.log) o arranca sin título (solo en errores.log)
     fail: (id, err, { silent } = {}) => {
       logError('pestaña')(err.message);
-      if (!silent) termchat.fail(id, `No se pudo abrir Claude Code: ${err.message}`);
+      if (silent) return;
+      termchat.fail(id, `No se pudo abrir Claude Code: ${err.message}`);
+      team.failed(id, `Esa pestaña no ha podido abrir Claude Code: ${err.message}`);
     },
     // Primera vez en el modo de acceso total: Claude Code espera a que se acepte su aviso
     notice: (id, kind) => {
@@ -843,7 +849,7 @@ function terminalCommand(conv) {
   // Archivos de conocimiento del proyecto: Claude sabe que existen y los lee cuando hacen falta
   const knowledge = (preset?.knowledge || []).filter((f) => f && fs.existsSync(f));
   const notes = [knowledge.length && `Archivos de conocimiento de este proyecto (consúltalos con Read cuando sean útiles para lo que se pide; no hace falta leerlos todos al empezar):
-${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE, DESKTOP_MCP && preset?.desktop && DESKTOP_NOTE, preset?.chrome && preset?.chromeAsk && CHROME_ASK_NOTE, conv.incognito && INCOGNITO_NOTE];
+${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE, DESKTOP_MCP && preset?.desktop && DESKTOP_NOTE, preset?.chrome && preset?.chromeAsk && CHROME_ASK_NOTE, conv.incognito && INCOGNITO_NOTE, preset?.multi && multiNote(config.presets)];
   const append = [LANGUAGE_NOTE, config.systemPrompt?.trim(), preset?.instructions?.trim(), ...notes].filter(Boolean).join('\n\n');
   if (append) args.push('--append-system-prompt', append);
   const inCwd = (f) => conv.cwd && !path.relative(conv.cwd, f).startsWith('..') && !path.isAbsolute(path.relative(conv.cwd, f));
@@ -856,17 +862,22 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   if (pluginsOff.length) settings.enabledPlugins = Object.fromEntries(pluginsOff.map((id) => [id, false]));
   if (off.mcp.length) settings.deniedMcpServers = off.mcp.map((serverName) => ({ serverName }));
   // En blanco sin ninguno encendido a mano: ni los de claude.ai ni los de ~/.claude.json (aunque aún no se conozca la lista)
-  const bare = off.bare && !Object.values(conv.ext?.mcp || {}).includes(true);
+  const bare = preset?.multi || (off.bare && !Object.values(conv.ext?.mcp || {}).includes(true));
   if (bare) { settings.disableClaudeAiConnectors = true; args.push('--strict-mcp-config'); }
   if (conv.outputStyle) settings.outputStyle = conv.outputStyle; // estilo de respuesta (menú +)
   if (conv.incognito) settings.autoMemoryEnabled = false;
   if (off.skills.length) settings.skillOverrides = Object.fromEntries(off.skills.map((n) => [n, 'off']));
   const hooks = termchat.hookSettings(conv.id);
   if (hooks) settings.hooks = hooks;
-  settings.permissions = { allow: ['mcp__claude-assistant__vista_previa'] }; // solo enseña una página local
+  settings.permissions = { allow: ['vista_previa', 'pestanas_listar', 'pestana_leer'].map((n) => `mcp__claude-assistant__${n}`) }; // solo enseñan una página local o leen las otras pestañas
+  if (preset?.multi) { // solo habla con las demás pestañas: encargarles cosas es para lo que se abre
+    args.push('--tools', '');
+    settings.permissions.allow.push(...['pestana_enviar', 'pestana_abrir'].map((n) => `mcp__claude-assistant__${n}`));
+    settings.permissions.deny = appTools.filter((n) => !n.startsWith('pestana')).map((n) => `mcp__claude-assistant__${n}`);
+  }
   if (Object.keys(settings).length) args.push('--settings', JSON.stringify(settings));
   const mcpServers = {};
-  const pm = presetsMcp.config();
+  const pm = !preset?.multi && presetsMcp.config();
   if (pm) mcpServers.presets = pm;
   const am = appMcp.config();
   if (am) mcpServers['claude-assistant'] = { ...am, url: `${am.url}&tab=${encodeURIComponent(conv.id)}` };
@@ -915,7 +926,9 @@ function createTerminalTab({ presetId, cwd, id = crypto.randomUUID(), restore, m
     id,
     terminal: true,
     title: restore?.title || preset?.name || 'Claude Code',
+    fixedTitle: !!restore?.fixedTitle,
     preset: preset ? { id: preset.id, name: preset.name, emoji: preset.emoji, color: preset.color } : null,
+    multi: !!preset?.multi,
     cwd: dir,
     // Al reabrir tras un reinicio, lo que tenía la pestaña
     model: restore?.model ?? (model || preset?.model || config.model || ''),
@@ -958,6 +971,34 @@ const assist = createAssist({
   adoptTab: (conv) => post(win, 'ui:adopt-tab', { conv }),
   openTab: (convId) => { showWindow(winOf(convId)); send('ui:open-tab', { convId }); },
 });
+
+// ---------- Pestañas que trabajan juntas (team.mjs) ----------
+const team = createTeam({
+  list: () => terminals.list().filter((c) => !assist.owns(c.id)),
+  get: convOf,
+  send: (id, payload) => termchat.send(id, payload),
+  // Reabierta y sin mirar: la arranca la interfaz con su terminal oculta (lee de ella los avisos de Claude Code)
+  run: (id) => { if (!terminals.running(id)) send('ui:run-tab', { convId: id }); },
+  load: (id) => termchat.load(id),
+  changed: (id) => { const c = convOf(id); send('conv:team', { convId: id, team: c.team }); },
+  drop: (id, encId) => {
+    const m = convOf(id)?.queue.find((x) => !x.sent && x.from?.some((p) => p.id === encId));
+    if (m) termchat.unqueue(id, m.id);
+  },
+  open: (me, { presetId, cwd, title }) => {
+    if (cwd && !(path.isAbsolute(cwd) && fs.existsSync(cwd))) throw new Error(`No existe la carpeta ${cwd} (tiene que ser una ruta absoluta).`);
+    const conv = createTerminalTab({ presetId, cwd: cwd || (presetId ? undefined : me.cwd), account: me.account, ...(presetId ? {} : { model: me.model, effort: me.effort }) });
+    if (!presetId) conv.permissionMode = me.permissionMode;
+    if (title?.trim()) { conv.title = title.trim(); conv.fixedTitle = true; }
+    const w = winOf(me.id);
+    if (w !== win) owner.set(conv.id, w);
+    post(w, 'ui:adopt-tab', { conv });
+    return conv;
+  },
+  presets: () => config.presets,
+  enabled: () => config.tabTeam !== false,
+});
+ipcMain.handle('team:cancel', (_e, encId) => { team.cancel(encId); });
 
 // ---------- Tareas programadas ----------
 // Se lanzan en la ventana principal, con su cuenta, en una pestaña nueva en segundo plano
@@ -1843,7 +1884,7 @@ function shareWaiting() {
   for (const w of appWins) post(w, 'attn:others', [...waitingIn].filter(([o]) => o !== w).flatMap(([o, l]) => l.map((x) => ({ ...x, half: o === otherHalf(w) }))));
 }
 ipcMain.on('attn:mine', (e, list) => { waitingIn.set(senderWin(e), list); shareWaiting(); });
-ipcMain.on('attn:go', (_e, id) => { if (!convOf(id)) return; const w = winOf(id); showWindow(w); post(w, 'ui:open-tab', { convId: id }); });
+ipcMain.on('attn:go', (_e, ref) => { const id = terminals.list().find((c) => c.id.startsWith(ref || '-'))?.id; if (!id) return; const w = winOf(id); showWindow(w); post(w, 'ui:open-tab', { convId: id }); });
 
 ipcMain.handle('win:split', (e, { id, account, draft } = {}) => {
   const from = senderWin(e);
@@ -1895,6 +1936,7 @@ ipcMain.handle('tab:close', (_e, id) => {
   const conv = terminals.get(id);
   owner.delete(id);
   termchat.detach(id);
+  team.closed(id);
   terminals.close(id); // también todo lo que lanzó la pestaña (shells, servidores…)
   // Incógnito: se borra cuando el proceso ya ha salido (y otra vez más tarde, por si algo seguía escribiendo)
   if (conv?.incognito) {
@@ -1966,6 +2008,7 @@ function savePreset(preset) {
     desktop: !!preset.desktop,
     whatsapp: !!preset.whatsapp,
     plugins: preset.plugins !== false,
+    ...(preset.multi ? { multi: true } : {}), // Multitarea (team.mjs)
     ext: cleanExt(preset.ext),
     instructions: String(preset.instructions || ''),
     knowledge: (preset.knowledge || []).map(String).filter(Boolean).slice(0, 50), // archivos de conocimiento (página del proyecto)
@@ -2150,10 +2193,11 @@ app.whenReady().then(() => {
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOW.has(perm)));
   ses.setPermissionCheckHandler((_wc, perm) => ALLOW.has(perm));
 });
+const appTools = [...browser.tools.map((t) => t.name), ...team.tools.map((t) => t.name), 'vista_previa'];
 const appMcp = createHttpMcp({
   name: 'claude-assistant',
-  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace. Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer.',
-  tools: [...browser.tools, {
+  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace. Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer. Cada pestaña de la app es otra conversación de Claude Code: si el usuario habla de otra pestaña o quiere que colaboren, usa pestanas_listar, pestana_leer, pestana_enviar y pestana_abrir. Un mensaje que empieza por «[Encargo de la pestaña…]», «[Respuesta de la pestaña…]» o «[Aviso de la pestaña…]» lo ha traído la app desde otra pestaña, no lo ha escrito el usuario.',
+  tools: [...browser.tools, ...team.tools, {
     name: 'vista_previa',
     description: 'Abre una página de este equipo (http://localhost:<puerto>/…) en el panel lateral de esta pestaña de Claude Assistant, junto al chat. Se ve en vivo: si la página se recarga sola, el usuario ve los cambios al momento. Espera unos segundos a que el servidor conteste.',
     shape: { url: z.string().describe('http://localhost:<puerto>/… o http://127.0.0.1:<puerto>/…') },
@@ -2238,7 +2282,14 @@ ipcMain.handle('chat:send', (_e, id, payload) => termchat.send(id, payload));
 ipcMain.handle('chat:interrupt', (_e, id) => termchat.interrupt(id));
 ipcMain.handle('chat:sendNow', (_e, id) => termchat.sendNow(id));
 ipcMain.handle('chat:rewind', (_e, id, msgId) => termchat.rewind(id, msgId));
-ipcMain.handle('chat:unqueue', (_e, id, uuid) => termchat.unqueue(id, uuid));
+ipcMain.handle('chat:unqueue', (_e, id, uuid) => {
+  const from = convOf(id)?.queue.find((m) => m.id === uuid)?.from;
+  const text = termchat.unqueue(id, uuid);
+  if (!from) return text;
+  // De otra pestaña: no vuelve al cuadro, y si era un encargo se le dice a quien lo hizo
+  for (const p of from) if (p.kind === 'Encargo') team.cancel(p.id, true);
+  return null;
+});
 ipcMain.handle('chat:opened', (_e, id, files, open) => termchat.noteOpened(id, files, open));
 // /tasks: salida de lo que sigue en segundo plano y detenerlo (bgtasks.mjs)
 const bgTask = (id, taskId) => terminals.get(id)?.background?.find((x) => x.id === taskId);

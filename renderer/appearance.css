@@ -18,7 +18,7 @@
 .step-text .md { font-size: calc(var(--chat-fs) * .9); }
 
 #thread { max-width: var(--chat-w); padding-left: var(--chat-pad); padding-right: var(--chat-pad); }
-#prompts, #working { max-width: var(--chat-w); padding-left: var(--chat-pad); padding-right: var(--chat-pad); }
+#prompts, #team-prompts, #working { max-width: var(--chat-w); padding-left: var(--chat-pad); padding-right: var(--chat-pad); }
 #dock { padding-left: var(--chat-pad); padding-right: var(--chat-pad); }
 #composer, .is-empty #suggestions, #queue, #tasks { max-width: calc(var(--chat-w) - 2 * var(--chat-pad)); }
 

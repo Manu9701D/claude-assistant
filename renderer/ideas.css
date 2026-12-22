@@ -107,3 +107,35 @@
   #tl-list, #tl-marks, .tl-mark::before { transition: none; }
 }
 .pal mark { background: none; color: var(--accent); }
+
+/* ---- Trabajo entre pestañas ---- */
+#team { max-width: 712px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 6px; }
+#team:not(:empty) { margin-bottom: 8px; }
+.team-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 30px; padding: 0 5px 0 10px; border-radius: 99px; font-size: 12.5px; color: var(--muted); background: var(--surface); border: 1px solid var(--border-strong); }
+.team-pill > svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.team-pill.done > svg { color: var(--ok); }
+.team-pill > span:not(.tab-spinner) { flex: none; }
+.team-pill .team-who:last-child { padding-right: 6px; }
+.team-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; border-radius: 5px; }
+.team-who:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.tab-mark.team { color: var(--accent); }
+.msg-team { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.team-card { --c: var(--accent); border: 1px solid color-mix(in srgb, var(--c) 32%, var(--border)); border-radius: 14px; background: color-mix(in srgb, var(--c) 5%, var(--surface)); padding: 9px 14px; }
+.team-card.reply { --c: var(--ok); }
+.team-card.warn { --c: var(--err); }
+.team-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); list-style: none; }
+summary.team-head { cursor: pointer; }
+.team-head::-webkit-details-marker { display: none; }
+.team-head > svg { width: 14px; height: 14px; flex: none; color: var(--c); }
+.team-head > .chev { width: 12px; height: 12px; margin-left: auto; color: var(--muted); transition: transform .2s; }
+.team-card[open] .chev { transform: rotate(90deg); }
+.team-peek { flex-basis: 100%; font-size: 14px; line-height: 1.5; color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.team-card[open] .team-peek { display: none; }
+.team-card > .md { margin-top: 6px; }
+.team-ask { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; padding: 10px 12px; }
+#team-prompts { margin: 0 auto; padding-bottom: 24px; display: grid; gap: 14px; }
+#team-prompts:empty { display: none; }
+.is-multi .msg-team { margin-block: 0 4px; }
+.is-multi .team-card { padding: 7px 12px; border-color: transparent; background: none; }
+.is-multi .team-card[open] { border-color: color-mix(in srgb, var(--c) 32%, var(--border)); }
+.is-multi .team-peek { display: none; }
