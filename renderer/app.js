@@ -2008,7 +2008,7 @@ function showView() {
   if (termView) { renderContext(null); showTerminal(c); return; }
   // Vista de chat de una pestaña de terminal: la terminal sigue por detrás, oculta
   if (terminal) runTermHidden(c);
-  const empty = !c || (c.messages.length === 0 && !c.busy);
+  const empty = !c || (c.messages.length === 0 && !c.busy && !screenAsks.has(c.id)); // con un aviso, el chat: la bienvenida lo taparía
   $('#main').classList.toggle('is-empty', empty);
   $('#main').classList.toggle('is-multi', !!current()?.multi);
   input.placeholder = empty ? (c?.multi ? '¿Qué repartimos?' : c?.preset ? `${c.preset.name}: ¿en qué te ayudo?` : '¿En qué te puedo ayudar?') : c.busy ? 'Escribe para añadir instrucciones; se enviarán en cuanto Claude pueda…' : idleHint(c);

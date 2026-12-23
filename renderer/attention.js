@@ -7,7 +7,7 @@ const attnWaits = (c) => !!c && !c.picker && (c.prompts?.length > 0 || screenAsk
 
 function attnWhat(c) {
   const p = c.prompts?.[0];
-  if (!p) return screenAsks.get(c.id)?.title || 'Claude Code pregunta';
+  if (!p) return screenAsks.has(c.id) ? explainDialog(screenAsks.get(c.id)).title : 'Claude Code pregunta';
   return p.kind === 'question' ? p.input.questions?.[0]?.question || 'Tiene una pregunta' : p.kind === 'plan' ? 'Plan listo para revisar' : p.title || `Permiso: ${toolMeta(p.toolName).label}`;
 }
 

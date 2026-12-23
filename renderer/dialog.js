@@ -58,6 +58,23 @@ function readDialog(raw) {
     // Una sola línea «❯ …» sin pie es un mensaje del historial, no una lista
     if (footAt < 0 && (options.length < 2 || !numbered)) { options = []; first = -1; }
   }
+  // Sin marca: Claude Code la quita un momento al salir el aviso y tras cada tecla que descarta. Son las líneas
+  // seguidas justo encima del pie, más metidas que el texto
+  if (!options.length && markAt < 0 && footAt > 0) {
+    let b = footAt - 1;
+    while (b >= 0 && !lines[b].trim()) b--;
+    const col = (i) => lines[i].length - lines[i].trimStart().length;
+    let a = b;
+    while (a > 0 && lines[a - 1].trim() && col(a - 1) === col(b)) a--;
+    const above = lines.slice(0, a).findLast((l) => l.trim() && !DIALOG.rule.test(l));
+    if (b - a >= 1 && b - a < 9 && !lines[a - 1]?.trim() && above && col(b) >= above.length - above.trimStart().length + 2) {
+      options = lines.slice(a, b + 1).map((l) => {
+        const [label, ...desc] = l.trim().replace(/^\d+\.\s+/, '').split(/\s{2,}/);
+        return { label, desc: desc.join(' ').trim(), on: false };
+      });
+      first = a;
+    }
+  }
   if (!options.length && footAt < 0) return null;
   // Texto: desde la última raya (o, sin ella, el bloque de justo encima) hasta las opciones
   const stop = first >= 0 ? first : footAt;

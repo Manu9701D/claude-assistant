@@ -144,6 +144,12 @@
 /* Diálogo de Claude Code leído de su pantalla */
 .screen-text { margin: 0 0 12px; font-size: 13.5px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto; }
 .screen-text.raw { font-family: var(--mono); font-size: 12px; padding: 10px 12px; border-radius: 10px; background: var(--code-bg); }
+.screen-path { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin: 0 0 10px; padding: 6px 10px; border-radius: 8px; background: var(--code-bg); font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.screen-path svg { flex: none; width: 14px; height: 14px; opacity: .7; }
+.screen-raw { margin: 0 0 12px; font-size: 12.5px; }
+.screen-raw summary { width: fit-content; cursor: pointer; color: var(--text-3); }
+.screen-raw summary:hover { color: var(--text-2); }
+.screen-raw .screen-text { margin: 8px 0 0; }
 .opt small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 1px; }
 .plan-body { max-height: 420px; overflow-y: auto; padding: 4px 16px; margin: 0 0 14px; border-left: 3px solid var(--accent-soft); font-family: var(--serif); font-size: 15.5px; line-height: 1.65; color: var(--text-2); }
 

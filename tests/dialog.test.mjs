@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { readDialog } = createRequire(import.meta.url)('../renderer/dialog.js');
+const { explainDialog } = createRequire(import.meta.url)('../renderer/avisos.js');
 const RULE = '─'.repeat(100);
 const read = (s) => readDialog(s.split('\n'));
 
@@ -88,4 +89,43 @@ test('la opción en uso (✔) no descoloca las demás', () => {
     assert.deepEqual(d.options.map((o) => o.label), ['Auto', '✔ Dark mode', 'Light mode (ANSI)']);
     assert.equal(d.options.findIndex((o) => o.on), on);
   }
+});
+
+const DIR = (mark) => `${RULE}
+ Adding a new directory:
+
+ C:\\Users\\yo\\Downloads
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ whole repository or everything below it.
+
+ Learn more: https://code.claude.com/docs/en/permissions
+
+ ${mark ? '❯' : ' '} No, start without it
+   Yes, add it
+
+ enter to confirm · esc to exit`;
+
+test('sin la marca (Claude Code la quita un momento) se leen las mismas opciones', () => {
+  const a = read(DIR(true)), b = read(DIR(false));
+  assert.deepEqual(b.options.map((o) => [o.label, o.on]), [['No, start without it', false], ['Yes, add it', false]]);
+  assert.equal(a.key, b.key); // la misma tarjeta: no se repinta
+  // Un texto sin opciones no se toma por una lista
+  assert.equal(read(`${RULE}\n Something changed\n\n una línea\n otra línea\n\n Press Enter to continue`).options.length, 0);
+});
+
+test('aviso conocido: explicado en español y con sus respuestas, sin Enter ni Esc', () => {
+  const x = explainDialog(read(DIR(false)));
+  assert.equal(x.known, true);
+  assert.equal(x.path, 'C:\\Users\\yo\\Downloads');
+  assert.deepEqual(x.labels, ['No, empezar sin ella', 'Sí, añadirla']);
+  assert.deepEqual(x.buttons, []);
+});
+
+test('aviso desconocido: su texto y sus opciones tal cual', () => {
+  const x = explainDialog(read(`${RULE}\n Pick a flavour\n\n ❯ Vanilla\n   Mint\n\n Enter to confirm · Esc to cancel`));
+  assert.equal(x.known, false);
+  assert.deepEqual([x.title, x.labels, x.buttons.map((b) => b.label)], ['Pick a flavour', ['Vanilla', 'Mint'], ['Cancelar']]);
+  const y = explainDialog(read(`${RULE}\n Something changed\n\n Press any key to continue…`));
+  assert.deepEqual(y.buttons.map((b) => b.label), ['Continuar']);
 });

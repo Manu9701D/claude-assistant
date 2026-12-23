@@ -673,7 +673,8 @@ const markOf = (d) => d.options.findIndex((o) => o.on);
 function dialogChanged(id) {
   renderTabs();
   if (id !== state.activeId || termViewOf(id) === 'terminal') return;
-  renderPrompts();
+  // En una pestaña sin mensajes, el aviso ocupa el sitio de la bienvenida y al contestarlo vuelve
+  if (!current()?.messages?.length) showView(); else renderPrompts();
   updateWorking();
   if (!screenAsks.has(id)) focusInput();
 }
@@ -717,6 +718,8 @@ async function answerDialog(id, label, n) {
       // A medio pintar (también tras una flecha descartada) se espera; si acaba siendo otro aviso, ese no se contesta
       if (at < 0 || to < 0 || (key && d.key !== key)) {
         if (blank++ === 10) return false;
+        // Sigue ahí, pero sin marca: una flecha la hace volver (no contesta nada)
+        if (blank === 6 && d && at < 0 && to >= 0 && (!key || d.key === key)) api.ptyWrite(id, '\x1b[B');
         await sleep(150);
         continue;
       }
@@ -747,13 +750,17 @@ async function dialogKey(id, key) {
 }
 
 function dialogHtml(d) {
+  const x = explainDialog(d);
+  const raw = [d.title, d.text].filter(Boolean).join('\n\n');
   return `<div class="prompt-card screen" data-id="screen" data-kind="screen">
-    <div class="prompt-head"><span class="prompt-icon">${I.terminal}</span><div><div class="prompt-title">${esc(d.title || 'Claude Code pregunta')}</div><div class="prompt-sub">${d.stuck ? 'Puede que espere una tecla. Esto es lo que hay en su pantalla:' : 'Lo pregunta Claude Code antes de seguir'}</div></div></div>
-    ${d.text ? `<div class="screen-text${d.stuck ? ' raw' : ''}">${esc(d.text)}</div>` : ''}
-    <div class="opts">${d.options.map((o, i) => `<button class="opt" data-act="screen" data-n="${i}"><kbd>${i + 1}</kbd><span>${esc(o.label)}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span></button>`).join('')}</div>
+    <div class="prompt-head"><span class="prompt-icon">${I.terminal}</span><div><div class="prompt-title">${esc(x.title)}</div><div class="prompt-sub">${d.stuck ? 'Puede que espere una tecla. Esto es lo que hay en su pantalla:' : 'Lo pregunta Claude Code antes de seguir'}</div></div></div>
+    ${x.path ? `<div class="screen-path">${I.folder}<span>${esc(x.path)}</span></div>` : ''}
+    ${x.known ? `<div class="screen-text">${esc(x.about)}</div>
+    <details class="screen-raw"${x.open ? ' open' : ''}><summary>Texto original</summary><div class="screen-text raw">${esc(raw)}</div></details>`
+    : d.text ? `<div class="screen-text${d.stuck ? ' raw' : ''}">${esc(d.text)}</div>` : ''}
+    <div class="opts">${d.options.map((o, i) => `<button class="opt" data-act="screen" data-n="${i}"><kbd>${i + 1}</kbd><span>${esc(x.labels[i])}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span></button>`).join('')}</div>
     <div class="row-end"><button class="btn ghost" data-act="screen-term">Ver en la terminal</button><span class="grow"></span>
-      ${d.esc ? '<button class="btn" data-act="screen-key" data-key="esc">Esc</button>' : ''}
-      ${d.multi || !d.options.length ? `<button class="btn primary" data-act="screen-key" data-key="enter">${d.multi ? 'Confirmar' : 'Enter'}</button>` : ''}</div>
+      ${x.buttons.map((b) => `<button class="btn${b.primary ? ' primary' : ''}" data-act="screen-key" data-key="${b.key}">${esc(b.label)}</button>`).join('')}</div>
   </div>`;
 }
 
