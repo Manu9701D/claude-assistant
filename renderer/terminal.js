@@ -744,8 +744,8 @@ async function answerDialog(id, label, n) {
       const r = await settled(tries ? DIALOG_QUIET : 0);
       if (!r) {
         const now = read();
-        if (!now) return tries > 0 && !!key; // se ha ido mientras tanto
-        if (now.to < 0) return false;
+        if (!now && key) return tries > 0; // se ha ido mientras tanto
+        if (!now || now.to < 0) break; // no se lee: a errores.log, con la pantalla
         api.ptyWrite(id, '\x1b[B'); // sigue sin marca: una flecha la hace volver (no contesta nada)
         continue;
       }

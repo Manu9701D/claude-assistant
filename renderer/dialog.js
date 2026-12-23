@@ -6,7 +6,8 @@ const DIALOG = {
   rule: /^\s*[╭╰┌└]?[─━▔═]{10,}/,
   box: /^(\s*)[│┃](.*?)[│┃]?\s*$/,
   mark: /^(\s*)[❯›]\s+(\S.*?)\s*$/,
-  check: /^[✔✓●○◉◯]\s+/, // la opción en uso lleva una marca delante, que la mete hacia dentro
+  plain: /^(\s*)[❯›>]\s+(\S.*?)\s*$/, // en una terminal sin símbolos, la marca es «>»
+  check: /^[✔✓√●○◉◯]\s+/, // la opción en uso lleva una marca delante, que la mete hacia dentro
   number: /^(\d+)\.\s+(.*)$/,
   foot: /\b(enter|return|esc|escape|space|tab|any key|[yn]\/[yn])\b.{0,24}\b(to|continue)\b|press .{0,20}\b(key|enter)\b|↑\/?↓/i,
   ignore: /esc to interrupt|shift\+tab to cycle/i,
@@ -20,11 +21,12 @@ function readDialog(raw) {
   for (let i = lines.length - 1; i > 0; i--) if (/^\s?[❯>!]\s/.test(`${lines[i]} `) && DIALOG.rule.test(lines[i - 1]) && (!lines[i + 1] || DIALOG.rule.test(lines[i + 1]) || !DIALOG.number.test(lines[i].replace(/^\s?[❯>!]\s+/, '')))) return null;
   const tail = Math.max(0, lines.length - 6);
   let footAt = lines.findLastIndex((l, i) => i >= tail && DIALOG.foot.test(l) && !DIALOG.ignore.test(l));
-  const markAt = lines.findLastIndex((l) => DIALOG.mark.test(l));
+  let mark = DIALOG.mark, markAt = lines.findLastIndex((l) => mark.test(l));
+  if (markAt < 0 && footAt > 0) { mark = DIALOG.plain; markAt = lines.findLastIndex((l, i) => i < footAt && i >= footAt - 14 && mark.test(l)); }
   // Opciones: las líneas alineadas con la marcada; las más metidas son su explicación
   let options = [], first = -1;
   if (markAt >= 0 && (footAt < 0 || markAt < footAt)) {
-    const m = DIALOG.mark.exec(lines[markAt]);
+    const m = mark.exec(lines[markAt]);
     const markCol = lines[markAt].indexOf(m[2], m[1].length + 1);
     const col = markCol + (DIALOG.check.exec(m[2])?.[0].length || 0);
     const numbered = DIALOG.number.test(m[2]);

@@ -112,7 +112,8 @@ export function createTerminals({ command, send, jobs, on = {} }) {
     try {
       const { file, args, cwd, env, dirs } = command(t.conv); // puede fallar (p. ej. la cuenta pide iniciar sesión)
       t.dirs = dirs || [];
-      proc = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env, useConpty: true });
+      // En Windows node-pty no pone TERM y, sin ella, Claude Code pinta con símbolos simples («>» en vez de «❯»)
+      proc = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: { ...env, TERM: 'xterm-256color' }, useConpty: true });
     } catch (err) {
       emit(t, `\r\n\x1b[31mNo se pudo abrir Claude Code: ${err.message}\x1b[0m\r\n`);
       on.fail?.(id, err);

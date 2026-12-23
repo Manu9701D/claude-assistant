@@ -38,6 +38,30 @@ test('sin números y con explicación debajo', () => {
   assert.deepEqual(d.options.map((o) => [o.label, o.desc, o.on]), [['Resume from summary', 'Uses fewer tokens', false], ['Resume full session as-is', '', true]]);
 });
 
+test('terminal sin símbolos: la marca es «>»', () => {
+  const d = read(`${RULE}
+ Adding a new directory:
+
+ C:\\Users\\x\\otra
+
+ This session hasn't worked here before.
+
+ > No, start without it
+   Yes, add it
+
+ enter to confirm · esc to exit`);
+  assert.deepEqual(d.options.map((o) => [o.label, o.on]), [['No, start without it', true], ['Yes, add it', false]]);
+  const e = read(`${RULE}
+ Adding a new directory:
+
+   No, start without it
+ > Yes, add it
+
+ enter to confirm · esc to exit`);
+  assert.deepEqual(e.options.map((o) => o.on), [false, true]);
+  assert.equal(read(`${RULE}\n> \n${RULE}\n  ? for shortcuts`), null);
+});
+
 test('casillas: Espacio marca y Enter confirma', () => {
   const d = read(`${RULE}
   2 new MCP servers found

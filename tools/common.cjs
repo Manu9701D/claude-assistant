@@ -29,6 +29,9 @@ function appEnv(profile) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.CA_PROFILE;
+  // La de pruebas se abre desde una pestaña: sin lo que deja Git Bash, para que vea lo mismo que la app en uso
+  // (con su TERM, Claude Code pintaba «❯» en pruebas y «>» en la de verdad)
+  if (process.platform === 'win32') for (const k of ['TERM', 'COLORTERM', 'SHELL', 'SHLVL', 'MSYSTEM', 'TERM_PROGRAM', 'WT_SESSION']) delete env[k];
   if (profile) env.CA_PROFILE = profile;
   return env;
 }
