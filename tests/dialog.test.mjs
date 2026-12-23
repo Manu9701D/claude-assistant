@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { readDialog } = createRequire(import.meta.url)('../renderer/dialog.js');
-const { explainDialog } = createRequire(import.meta.url)('../renderer/avisos.js');
+const { explainDialog, completeDialog, presetDir } = createRequire(import.meta.url)('../renderer/avisos.js');
 const RULE = '─'.repeat(100);
 const read = (s) => readDialog(s.split('\n'));
 
@@ -128,4 +128,45 @@ test('aviso desconocido: su texto y sus opciones tal cual', () => {
   assert.deepEqual([x.title, x.labels, x.buttons.map((b) => b.label)], ['Pick a flavour', ['Vanilla', 'Mint'], ['Cancelar']]);
   const y = explainDialog(read(`${RULE}\n Something changed\n\n Press any key to continue…`));
   assert.deepEqual(y.buttons.map((b) => b.label), ['Continuar']);
+});
+
+test('una carpeta del preset se reconoce (también partida en dos líneas); otra, no', () => {
+  const d = read(DIR(false));
+  assert.equal(presetDir(d, ['c:/users/yo/downloads/'], true), 1);
+  assert.equal(presetDir(d, ['C:\\Users\\yo\\Down', 'C:\\Users\\yo'], true), -1);
+  assert.equal(presetDir(d, [], true), -1);
+  const cut = read(DIR(true).replace('yo\\Downloads', 'yo\\Down\n loads'));
+  assert.equal(presetDir(cut, ['C:\\Users\\yo\\Downloads'], true), 1);
+  // Otro aviso que nombre la carpeta no se contesta
+  assert.equal(presetDir({ ...d, title: 'Accessing workspace:' }, ['C:\\Users\\yo\\Downloads'], true), -1);
+  // En Linux las mayúsculas cuentan
+  assert.equal(presetDir({ ...d, text: '/home/yo/Docs\n\ntexto' }, ['/home/yo/docs'], false), -1);
+});
+
+// Con poca altura Claude Code lo pinta sin líneas en blanco, y con menos aún esconde opciones
+const LOW = (mark, yes = true) => `${RULE}
+ Adding a new directory:
+ C:\\Users\\yo\\Downloads
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Learn more
+ ${mark ? '❯' : ' '} No, start without it${yes ? '\n   Yes, add it' : ''}
+ enter to confirm · esc to exit`;
+
+test('aviso compacto, sin marca o con opciones escondidas: siempre Sí y No, nunca «Continuar»', () => {
+  for (const s of [LOW(true), LOW(false), LOW(true, false), LOW(false, false)]) {
+    const d = completeDialog(read(s)), x = explainDialog(d);
+    assert.deepEqual(x.labels, ['No, empezar sin ella', 'Sí, añadirla'], s);
+    assert.deepEqual(x.buttons, []);
+    assert.ok(x.descs.every(Boolean));
+    assert.equal(x.path, 'C:\\Users\\yo\\Downloads');
+    assert.equal(presetDir(d, ['C:\\Users\\yo\\Downloads'], true), 1);
+    assert.equal(presetDir(d, ['C:\\Users\\yo'], true), -1);
+  }
+  assert.equal(read(LOW(true)).key, read(LOW(false)).key);
+});
+
+test('desconocido con respuestas que no se leen: no se ofrece un Enter a ciegas', () => {
+  const x = explainDialog(read(`${RULE}\n Pick a flavour\n\n Enter to confirm · Esc to cancel`));
+  assert.equal(x.blind, true);
+  assert.deepEqual(x.buttons.map((b) => b.label), ['Cancelar']);
 });

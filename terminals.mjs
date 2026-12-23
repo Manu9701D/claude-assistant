@@ -105,12 +105,13 @@ export function createTerminals({ command, send, jobs, on = {} }) {
   function start(id, { cols = 120, rows = 30 } = {}) {
     const t = tabs.get(id);
     if (!t) return null;
-    if (t.proc) return { buffer: t.buffer, running: true };
+    if (t.proc) return { buffer: t.buffer, running: true, dirs: t.dirs };
     t.buffer = '';
     let proc;
     ensureSpawnHelper();
     try {
-      const { file, args, cwd, env } = command(t.conv); // puede fallar (p. ej. la cuenta pide iniciar sesión)
+      const { file, args, cwd, env, dirs } = command(t.conv); // puede fallar (p. ej. la cuenta pide iniciar sesión)
+      t.dirs = dirs || [];
       proc = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env, useConpty: true });
     } catch (err) {
       emit(t, `\r\n\x1b[31mNo se pudo abrir Claude Code: ${err.message}\x1b[0m\r\n`);
@@ -166,7 +167,7 @@ export function createTerminals({ command, send, jobs, on = {} }) {
       send('pty:exit', { id, code: exitCode });
       on.exit?.(id);
     });
-    return { buffer: '', running: true };
+    return { buffer: '', running: true, dirs: t.dirs };
   }
 
   // Título de la ventana (OSC 0/2): Claude Code pone ✳ en espera y un spinner mientras trabaja

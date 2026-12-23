@@ -59,7 +59,8 @@ function readDialog(raw) {
     if (footAt < 0 && (options.length < 2 || !numbered)) { options = []; first = -1; }
   }
   // Sin marca: Claude Code la quita un momento al salir el aviso y tras cada tecla que descarta. Son las líneas
-  // seguidas justo encima del pie, más metidas que el texto
+  // seguidas justo encima del pie, más metidas que el texto. Con poca altura lo pinta todo junto, sin líneas en
+  // blanco: entonces solo vale si el pie dice que hay algo que elegir
   if (!options.length && markAt < 0 && footAt > 0) {
     let b = footAt - 1;
     while (b >= 0 && !lines[b].trim()) b--;
@@ -67,7 +68,8 @@ function readDialog(raw) {
     let a = b;
     while (a > 0 && lines[a - 1].trim() && col(a - 1) === col(b)) a--;
     const above = lines.slice(0, a).findLast((l) => l.trim() && !DIALOG.rule.test(l));
-    if (b - a >= 1 && b - a < 9 && !lines[a - 1]?.trim() && above && col(b) >= above.length - above.trimStart().length + 2) {
+    const apart = !lines[a - 1]?.trim() || /\benter\b.{0,8}\b(confirm|select)\b/i.test(lines[footAt]);
+    if (b - a >= 1 && b - a < 9 && apart && above && col(b) >= above.length - above.trimStart().length + 2) {
       options = lines.slice(a, b + 1).map((l) => {
         const [label, ...desc] = l.trim().replace(/^\d+\.\s+/, '').split(/\s{2,}/);
         return { label, desc: desc.join(' ').trim(), on: false };

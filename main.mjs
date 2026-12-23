@@ -855,6 +855,9 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   const inCwd = (f) => conv.cwd && !path.relative(conv.cwd, f).startsWith('..') && !path.isAbsolute(path.relative(conv.cwd, f));
   const dirs = [...(preset?.addDirs || []).filter((x) => x && fs.existsSync(x)), ...knowledge.filter((f) => !inCwd(f)).map((f) => path.dirname(f))];
   for (const d of [...new Set(dirs)]) args.push('--add-dir', d);
+  // Las que el usuario puso en el preset: su aviso «Adding a new directory» se contesta solo (terminal.js, presetDir)
+  const real = (d) => { try { return fs.realpathSync.native(d); } catch { return d; } };
+  const known = [...new Set(dirs.flatMap((d) => [path.resolve(d), real(d)]))];
   if (preset?.chrome) args.push('--chrome');
   const settings = {};
   const off = extOff(preset, conv.ext);
@@ -898,7 +901,7 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   const cwd = fs.existsSync(conv.cwd) ? conv.cwd : HOME;
   const file = terminalClaude(config.claudePath, __dirname);
   claudeChanged(file);
-  return { ...(jobs.wrap ? jobs.wrap(conv.id, file, args) : { file, args }), cwd, env };
+  return { ...(jobs.wrap ? jobs.wrap(conv.id, file, args) : { file, args }), cwd, env, dirs: known };
 }
 
 // uvx (de uv, https://docs.astral.sh/uv/): lanza Windows-MCP o macOS-MCP sin instalarlos aparte

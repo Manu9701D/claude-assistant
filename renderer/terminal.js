@@ -184,6 +184,10 @@ async function startTerm(t, again = false) {
   try { t.fit.fit(); } catch {}
   const r = await api.ptyStart(t.id, { cols: t.term.cols, rows: t.term.rows });
   t.startedAt = Date.now();
+  t.dirs = r?.dirs || [];
+  t.autoTried = new Set();
+  // Ya en marcha (la arrancó el proceso principal con otro tamaño): que la pantalla se lea igual que se pinta
+  if (r?.buffer) api.ptyResize(t.id, t.term.cols, t.term.rows);
   if (r?.buffer) t.term.write(r.buffer, () => watchDialog(t)); // la interfaz se recargó con el proceso en marcha
   setTimeout(() => watchDialog(t), 12000); // atascado al arrancar sin pintar nada más (ver watchDialog)
 }
@@ -634,7 +638,7 @@ function dialogOn(t) {
   if (!c || !t.started || t.exited || driving.has(t.id) || c.prompts?.length || Date.now() - (t.answeredAt || 0) < 3000) return null;
   const lines = termScreen(t.id);
   const d = readDialog(lines);
-  if (d) return d;
+  if (d) return completeDialog(d);
   // Al arrancar, sin campo de texto y parado un buen rato: algo pide, aunque no se sepa leer qué
   if (c.busy || t.seen || termViewOf(t.id) === 'terminal' || Date.now() - (t.startedAt || Date.now()) < 11000 || Date.now() - (t.dataAt || 0) < 3000) return null;
   if (termField(t.id) !== null) { t.seen = true; return null; }
@@ -649,8 +653,20 @@ function watchDialog(t) {
   t.dialogTimer = setTimeout(() => {
     t.dialogTimer = null;
     if (terms.get(t.id) !== t) return;
+    // Mientras la app lo contesta, la cola sigue retenida (al acabar se vuelve a mirar)
+    if (driving.has(t.id) && t.held) return;
     const d = dialogOn(t);
+    // En una pantalla baja Claude Code esconde parte del aviso (hasta el «Sí»): oculta, se le da sitio y lo repinta entero
+    if (d && termViewOf(t.id) !== 'terminal' && (t.term.rows < 30 || t.term.cols < 100)) t.term.resize(Math.max(t.term.cols, 100), Math.max(t.term.rows, 40));
     const now = screenAsks.get(t.id);
+    // Las carpetas del preset ya las eligió el usuario: se añaden sin preguntar. Si no se puede, sale la tarjeta
+    const yes = d ? presetDir(d, t.dirs, IS_WIN) : -1;
+    if (yes >= 0 && !now && !t.autoTried.has(d.key)) {
+      t.autoTried.add(d.key);
+      if (!t.held) { t.held = true; api.dialog(t.id, true); }
+      answerDialog(t.id, d.options[yes].label, yes);
+      return;
+    }
     // En la vista de terminal ya se ve: solo se retiene la cola
     if (!d || termViewOf(t.id) === 'terminal') {
       t.dialogKey = null;
@@ -758,8 +774,9 @@ function dialogHtml(d) {
     ${x.known ? `<div class="screen-text">${esc(x.about)}</div>
     <details class="screen-raw"${x.open ? ' open' : ''}><summary>Texto original</summary><div class="screen-text raw">${esc(raw)}</div></details>`
     : d.text ? `<div class="screen-text${d.stuck ? ' raw' : ''}">${esc(d.text)}</div>` : ''}
-    <div class="opts">${d.options.map((o, i) => `<button class="opt" data-act="screen" data-n="${i}"><kbd>${i + 1}</kbd><span>${esc(x.labels[i])}${o.desc ? `<small>${esc(o.desc)}</small>` : ''}</span></button>`).join('')}</div>
-    <div class="row-end"><button class="btn ghost" data-act="screen-term">Ver en la terminal</button><span class="grow"></span>
+    ${x.blind ? '<div class="screen-text">No he podido leer sus respuestas. Ábrelo en la terminal para elegir.</div>' : ''}
+    <div class="opts">${d.options.map((o, i) => `<button class="opt" data-act="screen" data-n="${i}"><kbd>${i + 1}</kbd><span>${esc(x.labels[i])}${x.descs[i] ? `<small>${esc(x.descs[i])}</small>` : ''}</span></button>`).join('')}</div>
+    <div class="row-end"><button class="btn ${x.blind ? 'primary' : 'ghost'}" data-act="screen-term">Ver en la terminal</button><span class="grow"></span>
       ${x.buttons.map((b) => `<button class="btn${b.primary ? ' primary' : ''}" data-act="screen-key" data-key="${b.key}">${esc(b.label)}</button>`).join('')}</div>
   </div>`;
 }

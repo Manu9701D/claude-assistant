@@ -5486,6 +5486,7 @@ api.onAdoptTab(({ conv }) => {
   state.convs.set(conv.id, conv);
   state.tabs.push(conv.id);
   renderTabs();
+  if (conv.terminal) runTermHidden(conv); // aunque no se mire: de su pantalla se leen los avisos que la pararían
 });
 
 // Con el foco en la página (no en un campo) y nada seleccionado, lo que se teclee va al campo del chat
