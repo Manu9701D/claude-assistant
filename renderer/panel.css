@@ -162,3 +162,24 @@
 .web-view webview { position: absolute; inset: 0; }
 .pane-view.loading .web-bar { background-image: linear-gradient(90deg, transparent, var(--accent-soft), transparent); background-size: 200% 100%; animation: web-load 1.2s linear infinite; }
 @keyframes web-load { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* Páginas locales: ancho elegido (móvil, tableta, escritorio), servidor parado y errores de la consola */
+.web-sizes { display: flex; flex: none; margin-left: 6px; padding: 2px; border-radius: 8px; background: var(--raised); }
+.web-sizes button { display: grid; place-items: center; width: 26px; height: 22px; border-radius: 6px; color: var(--muted); }
+.web-sizes button:hover { color: var(--text); }
+.web-sizes button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.web-sizes svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.web-view { overflow: hidden; }
+.web-view.framed { background: var(--art-strip); }
+.web-view.framed webview { background: #fff; box-shadow: 0 0 0 1px var(--border); }
+.web-down { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 24px; box-sizing: border-box; text-align: center; background: var(--surface); color: var(--muted); font: 13px var(--sans); }
+.web-down[hidden] { display: none; }
+.web-down p { margin: 0; max-width: 420px; }
+.web-down-t { color: var(--text); font-weight: 550; }
+.web-down .sub { font-size: 12px; color: var(--faint); }
+.web-down .btn { margin-top: 10px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
+.web-down .btn:hover { background: var(--raised); }
+.art-errs { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 7px; color: var(--err); background: color-mix(in srgb, var(--err) 11%, transparent); font: 600 11.5px var(--sans); font-variant-numeric: tabular-nums; }
+.art-errs[hidden] { display: none; }
+.art-errs:hover { background: color-mix(in srgb, var(--err) 18%, transparent); }
+.art-errs svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }

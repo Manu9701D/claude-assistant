@@ -2,12 +2,15 @@
 // un token en la ruta) que el <webview> aislado del panel carga como una página local.
 // - HTML, PDF, imágenes, SVG y texto: tal cual (el HTML con sus archivos de al lado, que se sirven
 //   desde su carpeta raíz: la de trabajo de la pestaña o la suya).
-// - Word, Excel/CSV/ODS, Markdown y PowerPoint: convertidos a una página legible (sin scripts salvo
-//   los propios de la vista, con nonce).
+// - Word, Excel/CSV/ODS, Markdown (mdview.mjs) y PowerPoint: convertidos a una página legible (sin scripts
+//   salvo los propios de la vista, con nonce). Se convierten en un hilo aparte: un Excel grande tarda
+//   segundos y aquí dejaría la app parada.
 // - Word, Excel/CSV y PDF se pueden editar ahí mismo (docedit.mjs guarda los cambios; el PDF, con pdf.js:
 //   texto, dibujo, resaltado y formularios).
-// Dos orígenes (dos puertos): el del archivo tal cual (HTML con sus scripts) y el de las vistas, que
-// llevan la clave para guardar; así una página HTML no puede leer esa clave ni guardar nada.
+// Dos orígenes (dos puertos): el del archivo tal cual (HTML con sus scripts; también Markdown, vídeo y
+// audio, que no se editan) y el de las vistas que llevan la clave para guardar; así una página HTML no
+// puede leer esa clave ni guardar nada. Las páginas que escribe Claude en el chat no son archivos: cada una
+// se sirve de memoria en su propio origen (a-<id>.localhost), sin nada más al alcance.
 // Cada archivo que se enseña se vigila y la interfaz recarga la vista al cambiar (watch).
 import http from 'node:http';
 import fs from 'node:fs';
@@ -15,28 +18,35 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { createRequire } from 'node:module';
-import { patchDocx, patchXlsx, patchCsv, sniffCsv } from './docedit.mjs';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { patchDocx, patchXlsx, patchCsv, sniffCsv, decodeText, encodeText, decodeXml } from './docedit.mjs';
+import { evaluator, formatValue, localFormat, errorText } from './formulas.mjs';
+import { markdownParts, libFile } from './mdview.mjs';
 
 const IS_WIN = process.platform === 'win32';
 const MAX_ROWS = 3000;
 const MAX_COLS = 200;
 const MIME = {
   html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json',
-  svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon', bmp: 'image/bmp',
+  svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', bmp: 'image/bmp',
   pdf: 'application/pdf', txt: 'text/plain', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
-  mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', wasm: 'application/wasm',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', wasm: 'application/wasm',
 };
 // Lo que se edita en la vista
 const EDITABLE = new Set(['docx', 'xlsx', 'xlsm', 'csv', 'tsv', 'pdf']);
 // Lo que el origen de las vistas sirve tal cual (nada con scripts: HTML, SVG, JS)
-const PLAIN = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'woff', 'woff2', 'ttf', 'otf']);
+const PLAIN = new Set(['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'woff', 'woff2', 'ttf', 'otf']);
 // pdf.js (visor y editor de PDF)
 let PDFJS = null;
 try { PDFJS = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json')); } catch {}
 // Lo que se convierte a página
 const CONVERT = new Set(['docx', 'xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv', 'md', 'markdown', 'pptx']);
+const VIDEO = new Set(['mp4', 'm4v', 'mov', 'webm', 'ogv']);
+const AUDIO = new Set(['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac']);
+// Páginas de la vista que van en el origen del archivo tal cual: no se editan y necesitan lo de al lado
+const RAW_VIEW = new Set(['md', 'markdown', ...VIDEO, ...AUDIO]);
 // Lo que se puede enseñar (la interfaz abre sola todo menos Markdown: AUTO_DOC en app.js)
-export const PREVIEW_EXT = new Set([...CONVERT, 'html', 'htm', 'pdf', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp']);
+export const PREVIEW_EXT = new Set([...CONVERT, ...VIDEO, ...AUDIO, 'html', 'htm', 'pdf', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico']);
 export const extOf = (f) => path.extname(String(f)).slice(1).toLowerCase();
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -74,6 +84,7 @@ body { display: flex; flex-direction: column; background: var(--paper); font-siz
 .fx .val:not([readonly]):focus { background: var(--paper); box-shadow: 0 0 0 1px var(--line); }
 .grid { flex: 1; overflow: auto; }
 .sheet { display: none; } .sheet.on { display: block; }
+[hidden] { display: none !important; }
 table { border-collapse: separate; border-spacing: 0; }
 td, th { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 3px 7px; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; height: 22px; }
 th { position: sticky; top: 0; z-index: 2; background: var(--head); color: var(--muted); font-weight: 500; font-size: 11.5px; text-align: center; }
@@ -91,6 +102,7 @@ td.pend { color: var(--muted); font-style: italic; }
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-top: 1px solid var(--line); background: var(--head); flex: none; overflow-x: auto; }
 .tabs button { font: inherit; font-size: 12.5px; padding: 6px 14px; border: 0; background: none; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--sel); background: var(--paper); }
+.tabs .hid { margin-left: auto; align-self: center; padding: 0 6px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .more { padding: 10px 14px; color: var(--muted); }
 `;
 
@@ -99,20 +111,25 @@ const SLIDES_CSS = `
 .slide { aspect-ratio: 16 / 9; background: var(--paper); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 28px rgba(0,0,0,.06); padding: 5% 6%; overflow: hidden; position: relative; display: flex; flex-direction: column; gap: .4em; }
 .slide .num { position: absolute; right: 14px; bottom: 10px; font-size: 12px; color: var(--muted); }
 .slide h2 { margin: 0 0 .3em; font-size: 1.6em; line-height: 1.2; }
-.slide p { margin: 0; }
+.slide p { margin: 0; } .slide :is(h2, p, td) { white-space: pre-line; }
+.slide table { border-collapse: collapse; font-size: .85em; } .slide td { border: 1px solid var(--line); padding: 3px 8px; vertical-align: top; }
 .slide img { max-height: 45%; object-fit: contain; align-self: flex-start; }
 `;
 
 // edit: la página guarda (fetch a su origen); pdf: además carga pdf.js (módulos, worker y wasm de su origen)
-function page(title, body, { css = '', script = '', nonce = '', edit = false, pdf = false, head = '' } = {}) {
-  const csp = [
+// open: Markdown y medios (imágenes de internet, archivos de al lado y src, un script de _lib)
+function page(title, body, { css = '', script = '', nonce = '', edit = false, pdf = false, open = false, src = '', head = '' } = {}) {
+  const csp = open ? [
+    "default-src 'none'", "img-src 'self' data: blob: https:", "media-src 'self' https:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
+    `script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}`, "base-uri 'none'", "form-action 'none'",
+  ] : [
     "default-src 'none'", "img-src data: blob: 'self'", `style-src 'unsafe-inline'${pdf ? " 'self'" : ''}`, "font-src data: 'self'",
     `script-src ${nonce ? `'nonce-${nonce}'${pdf ? " 'self' 'wasm-unsafe-eval'" : ''}` : "'none'"}`,
     ...(edit || pdf ? ["connect-src 'self'"] : []), ...(pdf ? ["worker-src 'self'"] : []),
-  ].join('; ');
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
+  ];
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp.join('; ')}">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>${head}<style>${pdf ? PDF_BASE_CSS : BASE_CSS}${edit ? EDIT_CSS : ''}${css}</style></head>
-<body>${body}${script ? `<script${pdf ? ' type="module"' : ''} nonce="${nonce}">${script}</script>` : ''}</body></html>`;
+<body>${body}${src ? `<script nonce="${nonce}" src="${src}"></script>` : ''}${script ? `<script${pdf || open ? ' type="module"' : ''} nonce="${nonce}">${script}</script>` : ''}</body></html>`;
 }
 const nonceOf = () => crypto.randomBytes(12).toString('base64');
 
@@ -134,7 +151,12 @@ const EDIT_CSS = `
 const editScript = (ed) => `
 const ED = ${JSON.stringify(ed)};
 const fmt = {};
-let dirty = false, savedAt = 0, busy = false;
+let dirty = false, busy = false;
+// La interfaz lo oye por la consola (console-message del webview): el punto de la pestaña y los avisos
+function mark(v) {
+  if (v !== dirty) console.info('__ca:' + (v ? 'sucio' : 'limpio'));
+  dirty = v;
+}
 const bar = document.createElement('div');
 bar.className = 'edbar';
 bar.hidden = true;
@@ -148,7 +170,7 @@ function showBar(text, kind = '') {
   bar.hidden = false;
 }
 function setDirty(v) {
-  dirty = v;
+  mark(v);
   if (v) showBar('Cambios sin guardar · ' + SAVE_KEY);
   else if (!bar.classList.contains('err')) bar.hidden = true;
 }
@@ -159,13 +181,12 @@ async function save() {
   showBar('Guardando…');
   try {
     const data = await fmt.collect();
-    if (!data) { dirty = false; bar.hidden = true; return; }
+    if (!data) { mark(false); bar.hidden = true; return; }
     const r = await fetch(location.pathname + '?guardar', { method: 'POST', headers: { 'x-clave': ED.key, 'x-version': String(ED.ver), 'content-type': data.type }, body: data.body });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.error || 'No se ha podido guardar');
     ED.ver = j.ver;
-    savedAt = Date.now();
-    dirty = false;
+    mark(false);
     showBar('Guardado', 'ok');
     setTimeout(() => { if (!dirty && bar.classList.contains('ok')) bar.hidden = true; }, 1400);
     fmt.saved?.();
@@ -176,14 +197,15 @@ bar.addEventListener('click', (e) => {
   const b = e.target.closest('[data-ed]');
   if (!b) return;
   if (b.dataset.ed === 'save') save();
-  else { dirty = false; location.reload(); }
+  else { mark(false); location.reload(); }
 });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
 }, true);
 window.__editor = {
-  // Mientras se guarda, el cambio que ve la interfaz es el propio: no se recarga
-  estado: () => (busy || Date.now() - savedAt < 4000 ? 'guardado' : dirty ? 'sucio' : ''),
+  // Para saber si un cambio del archivo es el propio (misma versión) o viene de fuera
+  estado: () => (busy ? 'guardando' : dirty ? 'sucio' : ''),
+  ver: () => ED.ver,
   fuera: () => showBar('Ha cambiado fuera de aquí. Descarta para ver la versión nueva.', 'err'),
 };
 `;
@@ -247,153 +269,65 @@ async function docxPage(file, ed) {
   return page(path.basename(file), body, { css: DOCX_CSS, script: editScript(ed) + DOCX_SCRIPT, nonce: nonceOf(), edit: true });
 }
 
-async function markdownPage(file) {
-  const { marked } = await import('marked');
-  const html = marked.parse(fs.readFileSync(file, 'utf8'));
-  // Sin scripts por la CSP; los enlaces relativos, desde su carpeta
-  return page(path.basename(file), `<article class="page">${html}</article>`);
+async function markdownPage(file, { root, base }) {
+  const { text } = decodeText(fs.readFileSync(file));
+  const p = await markdownParts(text, { file, root, base: `${base}_lib/`, ext: (abs) => `${base}_ext/${encodeURIComponent(abs)}` });
+  return page(path.basename(file), p.body, { ...p, open: true, nonce: p.script ? nonceOf() : '' });
 }
 
-// Fórmulas sin resultado guardado (los Excel hechos con un script, p. ej. openpyxl o SheetJS, no lo
-// calculan): se calculan aquí las habituales (aritmética, comparaciones, &, referencias y rangos,
-// también de otra hoja, y SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, ROUND, ABS, IF, AND, OR, SUMIF, CONCAT…)
-// fresh: recalcular también las que tienen resultado guardado (el libro pide recalcular al abrir, como los
-// guardados desde aquí); si algo no se sabe calcular, vale el guardado
-function evaluator(XLSX, wb, fresh = false) {
-  const memo = new Map();
-  const ERR = { err: '#¡VALOR!' };
-  const UNSUP = { err: '#¿NOMBRE?', unsup: true };
-  const serial = (d) => (d.getTime() - d.getTimezoneOffset() * 6e4) / 864e5 + 25569;
-  const flat = (a) => (Array.isArray(a) ? a.flat(Infinity) : [a]);
-  const nums = (args) => args.flatMap(flat).filter((v) => typeof v === 'number');
-  const num = (v) => (typeof v === 'number' ? v : typeof v === 'boolean' ? +v : v === '' || v == null ? 0 : Number.isFinite(+v) ? +v : NaN);
-  const crit = (c) => {
-    const m = /^(<=|>=|<>|<|>|=)?(.*)$/.exec(String(c));
-    const op = m[1] || '=';
-    const rhs = m[2] !== '' && Number.isFinite(+m[2]) ? +m[2] : m[2].toLowerCase();
-    return (v) => {
-      const l = typeof rhs === 'number' ? num(v) : String(v ?? '').toLowerCase();
-      return op === '=' ? l === rhs : op === '<>' ? l !== rhs : op === '<' ? l < rhs : op === '>' ? l > rhs : op === '<=' ? l <= rhs : l >= rhs;
-    };
-  };
-  const FN = {
-    SUM: (...a) => nums(a).reduce((s, x) => s + x, 0),
-    AVERAGE: (...a) => { const n = nums(a); return n.length ? n.reduce((s, x) => s + x, 0) / n.length : ERR; },
-    MIN: (...a) => Math.min(...nums(a), Infinity) === Infinity ? 0 : Math.min(...nums(a)),
-    MAX: (...a) => Math.max(...nums(a), -Infinity) === -Infinity ? 0 : Math.max(...nums(a)),
-    COUNT: (...a) => nums(a).length,
-    COUNTA: (...a) => a.flatMap(flat).filter((v) => v !== '' && v != null).length,
-    ROUND: (x, d = 0) => { const p = 10 ** num(d); return Math.round(num(x) * p) / p; },
-    ABS: (x) => Math.abs(num(x)),
-    IF: (c, a = true, b = false) => (c ? a : b),
-    AND: (...a) => a.flatMap(flat).every(Boolean),
-    OR: (...a) => a.flatMap(flat).some(Boolean),
-    NOT: (x) => !x,
-    SUMIF: (r, c, s = r) => { const t = crit(c); const rr = flat(r); const ss = flat(s); return rr.reduce((acc, v, i) => acc + (t(v) ? num(ss[i]) || 0 : 0), 0); },
-    COUNTIF: (r, c) => { const t = crit(c); return flat(r).filter(t).length; },
-    CONCAT: (...a) => a.flatMap(flat).join(''),
-    CONCATENATE: (...a) => a.flatMap(flat).join(''),
-    UPPER: (s) => String(s).toUpperCase(), LOWER: (s) => String(s).toLowerCase(),
-  };
-  // SUMA, PROMEDIO… (Excel en español guarda las fórmulas en inglés, pero por si acaso)
-  Object.assign(FN, { SUMA: FN.SUM, PROMEDIO: FN.AVERAGE, CONTAR: FN.COUNT, REDONDEAR: FN.ROUND, SI: FN.IF, SUMAR_SI: FN.SUMIF, CONTAR_SI: FN.COUNTIF });
-
-  function cellValue(sheet, addr, depth) {
-    const key = `${sheet}!${addr}`;
-    if (memo.has(key)) return memo.get(key);
-    const ws = wb.Sheets[sheet];
-    const cell = ws?.[addr];
-    let v = '';
-    if (cell) {
-      const saved = cell.v instanceof Date ? serial(cell.v) : cell.v;
-      if (cell.f && (saved === undefined || fresh)) {
-        memo.set(key, ERR); // referencia circular
-        v = depth > 50 ? ERR : calc(cell.f, sheet, depth + 1);
-        if (v?.err && saved !== undefined) v = saved;
-      } else v = saved ?? '';
-    }
-    memo.set(key, v);
-    return v;
-  }
-
-  function calc(f, sheet, depth = 0) {
-    const src = String(f);
-    let i = 0;
-    const ws = () => { while (src[i] === ' ') i++; };
-    const peek = (re) => { ws(); const m = re.exec(src.slice(i)); return m; };
-    const take = (re) => { const m = peek(re); if (m) i += m[0].length; return m; };
-    const REF = /^(?:(?:'((?:[^']|'')+)'|([A-Za-z_][\w.]*))!)?\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?/;
-    function primary() {
-      let m;
-      if ((m = take(/^\(/))) { const v = expr(); take(/^\)/); return v; }
-      if ((m = take(/^"((?:[^"]|"")*)"/))) return m[1].replace(/""/g, '"');
-      if ((m = take(/^\d+(\.\d+)?(e[+-]?\d+)?%?/i))) return m[0].endsWith('%') ? parseFloat(m[0]) / 100 : parseFloat(m[0]);
-      if ((m = take(/^(TRUE|FALSE)\b/i))) return m[1].toUpperCase() === 'TRUE';
-      if ((m = take(/^([A-Za-z_][\w.]*)\(/))) {
-        const name = m[1].toUpperCase().replace(/^_XLFN\./, '');
-        const args = [];
-        if (!take(/^\)/)) { do args.push(expr()); while (take(/^[,;]/)); take(/^\)/); }
-        const fn = FN[name];
-        if (!fn) throw UNSUP;
-        return fn(...args);
-      }
-      if ((m = take(REF))) {
-        const sh = m[1]?.replace(/''/g, "'") || m[2] || sheet;
-        if (!m[5]) return cellValue(sh, `${m[3]}${m[4]}`, depth);
-        const s = XLSX.utils.decode_cell(`${m[3]}${m[4]}`);
-        const e = XLSX.utils.decode_cell(`${m[5]}${m[6]}`);
-        const rows = [];
-        for (let r = Math.min(s.r, e.r); r <= Math.max(s.r, e.r) && rows.length < 20000; r++) {
-          const row = [];
-          for (let c = Math.min(s.c, e.c); c <= Math.max(s.c, e.c); c++) row.push(cellValue(sh, XLSX.utils.encode_cell({ r, c }), depth));
-          rows.push(row);
-        }
-        return rows;
-      }
-      throw new Error(src.slice(i, i + 10));
-    }
-    function unary() { if (take(/^-/)) return -num(unary()); if (take(/^\+/)) return unary(); return primary(); }
-    function power() { let v = unary(); while (take(/^\^/)) v = num(v) ** num(unary()); return v; }
-    function mul() { let v = power(); let m; while ((m = take(/^[*/]/))) { const r = num(power()); v = m[0] === '*' ? num(v) * r : num(v) / r; } return v; }
-    function add() { let v = mul(); let m; while ((m = take(/^[+-]/))) { const r = num(mul()); v = m[0] === '+' ? num(v) + r : num(v) - r; } return v; }
-    function concat() { let v = add(); while (take(/^&/)) v = `${v ?? ''}${add() ?? ''}`; return v; }
-    function expr() {
-      let v = concat();
-      let m;
-      while ((m = take(/^(<=|>=|<>|<|>|=)/))) {
-        const r = concat();
-        const [a, b] = typeof v === 'number' || typeof r === 'number' ? [num(v), num(r)] : [String(v).toLowerCase(), String(r).toLowerCase()];
-        v = m[1] === '=' ? a === b : m[1] === '<>' ? a !== b : m[1] === '<' ? a < b : m[1] === '>' ? a > b : m[1] === '<=' ? a <= b : a >= b;
-      }
-      return v;
-    }
-    try {
-      const v = expr();
-      return Array.isArray(v) ? v.flat()[0] ?? '' : v;
-    } catch (e) { return e === UNSUP ? UNSUP : ERR; }
-  }
-  return (sheet, addr) => cellValue(sheet, addr, 0);
+// Vídeo y audio, con los controles de siempre y sin empezar solos
+const MEDIA_CSS = `
+html, body { height: 100%; } body { display: flex; align-items: center; justify-content: center; background: #1b1a18; }
+video { max-width: 100%; max-height: 100%; outline: none; } audio { width: min(560px, 90%); }
+.note { color: #b9b6ab; }
+`;
+function mediaPage(file) {
+  const tag = AUDIO.has(extOf(file)) ? 'audio' : 'video';
+  return page(path.basename(file), `<${tag} controls preload="metadata" src="${esc(encodeURIComponent(path.basename(file)))}"></${tag}>`, {
+    css: MEDIA_CSS, open: true, nonce: nonceOf(),
+    script: `document.querySelector('${tag}').addEventListener('error', (e) => { const p = document.createElement('p'); p.className = 'note'; p.textContent = 'Este formato no se puede reproducir aquí. Ábrelo con su aplicación.'; e.target.replaceWith(p); });`,
+  });
 }
-const showValue = (v) => (v?.err ? v.err : typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1e10) / 1e10)) : typeof v === 'boolean' ? (v ? 'VERDADERO' : 'FALSO') : String(v ?? ''));
 
 // Hoja de cálculo como Excel: letras de columna, números de fila, celdas combinadas, pestañas de
 // hojas y una barra que enseña la fórmula o el valor de la celda pulsada. Con ed (xlsx, xlsm, csv, tsv),
 // también se edita como en Excel: escribir, F2 o doble clic, Intro, Tab, Supr, la barra de fórmulas y
 // pegar un bloque copiado de otra hoja
-const excelSerial = (d) => (d.getTime() - d.getTimezoneOffset() * 6e4) / 864e5 + 25569;
+// CSV: el texto tal como está en el archivo (sin que 2024-03-04 o 007 cambien), con los números como tales
+function readCsv(XLSX, text, FS, opts) {
+  const wb = XLSX.read(text, { ...opts, type: 'string', FS, raw: true });
+  for (const ws of Object.values(wb.Sheets)) {
+    for (const [a, cell] of Object.entries(ws)) {
+      if (a[0] === '!' || cell.t !== 's' || typeof cell.v !== 'string') continue;
+      if (/^=./.test(cell.v)) { ws[a] = { t: 'n', f: cell.v.slice(1) }; continue; }
+      const m = /^\s*([-+]?)(\d+)(?:([.,])(\d+))?(%?)\s*$/.exec(cell.v);
+      if (m && !/^0\d/.test(m[2]) && (m[3] !== ',' || FS !== ',')) ws[a] = { t: 'n', v: Number(`${m[1]}${m[2]}.${m[4] || 0}`) / (m[5] ? 100 : 1), w: cell.v };
+    }
+  }
+  return wb;
+}
 async function sheetPage(file, ed) {
   const XLSX = await import('xlsx');
   const ext = extOf(file);
-  const opts = { cellFormula: true, cellStyles: true, cellDates: true, dense: false };
+  const opts = { cellFormula: true, cellStyles: true, cellNF: true, dense: false };
   const wb = ext === 'csv' || ext === 'tsv'
-    ? ((t) => XLSX.read(t, { ...opts, type: 'string', FS: ext === 'tsv' ? '\t' : sniffCsv(t) }))(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''))
+    ? ((t) => readCsv(XLSX, t, ext === 'tsv' ? '\t' : sniffCsv(t), opts))(decodeText(fs.readFileSync(file)).text)
     : XLSX.read(fs.readFileSync(file), { ...opts, type: 'buffer' });
   const editable = !!ed && /^(xlsx|xlsm|csv|tsv)$/.test(ext);
   const fresh = ['1', 'true', 1, true].includes(wb.Workbook?.CalcPr?.fullCalcOnLoad);
   const value = evaluator(XLSX, wb, fresh);
-  const sheets = wb.SheetNames.map((name, si) => {
+  // Fechas: en la barra, completas y a la española; al escribir otra se guarda como fecha (data-d)
+  const isDate = (c) => c?.t === 'n' && c.z && typeof c.v === 'number' && XLSX.SSF.is_date(localFormat(c.z));
+  const dateText = (v) => XLSX.SSF.format(v < 1 ? 'h:mm:ss' : v % 1 ? 'dd/mm/yyyy h:mm' : 'dd/mm/yyyy', v);
+  const dates = !wb.Workbook?.WBProps?.date1904;
+  // Las hojas ocultas no se enseñan (salvo que lo estén todas)
+  const isHidden = (i) => !!wb.Workbook?.Sheets?.[i]?.Hidden;
+  const shown = wb.SheetNames.map((n, i) => i).filter((i) => !isHidden(i));
+  if (!shown.length) shown.push(...wb.SheetNames.keys());
+  const sheets = shown.map((si, order) => {
+    const name = wb.SheetNames[si];
     const ws = wb.Sheets[name];
-    const head = `<div class="sheet${si ? '' : ' on'}" data-s="${si}" data-name="${esc(name)}">`;
+    const head = `<div class="sheet${order ? '' : ' on'}" data-s="${si}" data-name="${esc(name)}">`;
     if (!ws?.['!ref'] && !editable) return `${head}<p class="more">Hoja vacía.</p></div>`;
     const r = XLSX.utils.decode_range(ws?.['!ref'] || 'A1');
     // Para editar, desde A1 y con sitio alrededor para escribir más
@@ -403,19 +337,24 @@ async function sheetPage(file, ed) {
     // Celdas combinadas: la primera se extiende, las demás no se pintan
     const span = new Map();
     const hidden = new Set();
+    const cols = ws?.['!cols'] || [];
+    // Filas y columnas ocultas: están, pero sin verse (así editar y moverse sigue cuadrando)
+    const offR = (y) => !!ws?.['!rows']?.[y]?.hidden;
+    const offC = (x) => !!cols[x]?.hidden;
+    const seen = (a, b, off) => { let n = 0; for (let i = a; i <= b && n < 5000; i++) if (!off(i)) n++; return n; };
     for (const m of ws?.['!merges'] || []) {
-      span.set(`${m.s.r},${m.s.c}`, [m.e.r - m.s.r + 1, m.e.c - m.s.c + 1]);
+      if (offR(m.s.r) || offC(m.s.c)) continue;
+      span.set(`${m.s.r},${m.s.c}`, [seen(m.s.r, m.e.r, offR), seen(m.s.c, m.e.c, offC)]);
       for (let y = m.s.r; y <= m.e.r; y++) for (let x = m.s.c; x <= m.e.c; x++) if (y !== m.s.r || x !== m.s.c) hidden.add(`${y},${x}`);
     }
-    const cols = ws?.['!cols'] || [];
     let html = '<table><thead><tr><th class="rn"></th>';
     for (let c = v.s.c; c <= lastC; c++) {
       const w = cols[c]?.wpx || (cols[c]?.wch ? cols[c].wch * 7 + 10 : 0);
-      html += `<th${w ? ` style="min-width:${Math.min(w, 420)}px"` : ''}>${XLSX.utils.encode_col(c)}</th>`;
+      html += `<th${offC(c) ? ' hidden' : ''}${w ? ` style="min-width:${Math.min(w, 420)}px"` : ''}>${XLSX.utils.encode_col(c)}</th>`;
     }
     html += '</tr></thead><tbody>';
     for (let y = v.s.r; y <= lastR; y++) {
-      html += `<tr><td class="rn">${y + 1}</td>`;
+      html += `<tr${offR(y) ? ' hidden' : ''}><td class="rn">${y + 1}</td>`;
       for (let x = v.s.c; x <= lastC; x++) {
         const key = `${y},${x}`;
         if (hidden.has(key)) continue;
@@ -423,14 +362,15 @@ async function sheetPage(file, ed) {
         const cell = ws?.[addr];
         const sp = span.get(key);
         const calc = cell?.f && (cell.v === undefined || fresh) ? value(name, addr) : undefined;
-        const saved = cell?.v instanceof Date ? excelSerial(cell.v) : cell?.v;
-        // Recalculada: si sale lo mismo que lo guardado, con su formato (fechas, moneda…)
-        const useCalc = calc !== undefined && !(calc === saved && cell.w != null);
-        const cls = [cell?.t === 'n' || cell?.t === 'd' || typeof calc === 'number' ? 'n' : '', cell?.s?.font?.bold || cell?.s?.bold ? 'b' : ''].filter(Boolean).join(' ');
+        // Recalculada: si sale lo mismo que lo guardado, como lo guardó Excel
+        const useCalc = calc !== undefined && !(calc === cell.v && cell.w != null);
+        const cls = [(useCalc ? typeof calc === 'number' : cell?.t === 'n') ? 'n' : '', cell?.s?.font?.bold || cell?.s?.bold ? 'b' : ''].filter(Boolean).join(' ');
         const fill = cell?.s?.fgColor?.rgb && cell.s.patternType === 'solid' ? ` style="background:#${String(cell.s.fgColor.rgb).slice(-6)}"` : '';
-        const text = useCalc ? showValue(calc) : cell ? (cell.w ?? (cell.v instanceof Date ? cell.v.toLocaleDateString('es-ES') : cell.v ?? '')) : '';
-        const raw = cell ? (cell.f ? `=${cell.f}` : String(cell.v instanceof Date ? cell.w ?? cell.v.toLocaleDateString('es-ES') : cell.v ?? '')) : '';
-        html += `<td data-a="${addr}"${raw ? ` data-v="${esc(raw)}"` : ''}${cls ? ` class="${cls}"` : ''}${fill}${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ''}>${esc(text)}</td>`;
+        const date = isDate(cell);
+        const text = !cell ? '' : useCalc ? formatValue(XLSX, calc, cell.z, cell.f)
+          : cell.t === 'e' ? errorText(cell.v) : cell.t === 'n' && localFormat(cell.z) !== cell.z ? formatValue(XLSX, cell.v, cell.z) : cell.w ?? cell.v ?? '';
+        const raw = !cell ? '' : cell.f ? `=${cell.f}` : date ? dateText(cell.v) : /^(csv|tsv)$/.test(ext) ? cell.w ?? String(cell.v ?? '') : String(cell.v ?? '');
+        html += `<td data-a="${addr}"${raw ? ` data-v="${esc(raw)}"` : ''}${date && dates ? ' data-d' : ''}${offC(x) ? ' hidden' : ''}${cls ? ` class="${cls}"` : ''}${fill}${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ''}>${esc(text)}</td>`;
       }
       html += '</tr>';
     }
@@ -438,7 +378,8 @@ async function sheetPage(file, ed) {
     if (lastR < v.e.r || lastC < v.e.c) html += `<p class="more">Se enseñan ${lastR - v.s.r + 1} filas y ${lastC - v.s.c + 1} columnas de ${r.e.r - r.s.r + 1} × ${r.e.c - r.s.c + 1}: ábrelo para ver el resto.</p>`;
     return `${head}${html}</div>`;
   });
-  const tabs = wb.SheetNames.length > 1 ? `<nav class="tabs">${wb.SheetNames.map((n, i) => `<button data-s="${i}"${i ? '' : ' class="on"'}>${esc(n)}</button>`).join('')}</nav>` : '';
+  const off = wb.SheetNames.length - shown.length;
+  const tabs = shown.length > 1 || off ? `<nav class="tabs">${shown.map((i, k) => `<button data-s="${i}"${k ? '' : ' class="on"'}>${esc(wb.SheetNames[i])}</button>`).join('')}${off ? `<span class="hid">${off === 1 ? '1 hoja oculta' : `${off} hojas ocultas`}</span>` : ''}</nav>` : '';
   const script = `${editable ? editScript(ed) : ''}
 const EDIT = ${editable};
 const fx = document.querySelector('.fx'), addr = fx.querySelector('.addr'), val = fx.querySelector('.val'), fxi = fx.querySelector('.fxi');
@@ -488,13 +429,13 @@ function move(dr, dc) {
   if (!cur) return;
   const sh = cur.closest('.sheet');
   let { c, r } = parse(cur.dataset.a);
-  // Saltando las celdas tapadas por una combinada
-  for (let i = 0; i < 60; i++) {
+  // Saltando las celdas tapadas por una combinada y las filas y columnas ocultas
+  for (let i = 0; i < 5000; i++) {
     c += dc; r += dr;
     if (c < 1 || r < 1) return;
     let td = cellAt(sh, c, r);
-    if (!td) { grow(sh, c, r); td = cellAt(sh, c, r); }
-    if (td) { pick(td); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+    if (!td) { grow(sh, c, r); td = cellAt(sh, c, r); if (!td && i > 300) return; }
+    if (td && !td.hidden && !td.parentNode.hidden) { pick(td); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
   }
 }
 function startEdit(text) {
@@ -514,13 +455,21 @@ function startEdit(text) {
   inp.addEventListener('input', () => showRaw(inp.value));
   showRaw(text);
 }
+// Una fecha escrita en una celda de fecha: se guarda como tal (el número de día de Excel), no como texto
+function toSave(td, raw) {
+  const m = td.dataset.d !== undefined && /^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d{2})(?: +(\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/.exec(raw.trim());
+  if (!m) return raw;
+  const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  const t = Date.UTC(y, m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  return new Date(t).getUTCMonth() === m[2] - 1 ? String((t - Date.UTC(1899, 11, 30)) / 864e5) : raw;
+}
 function setCell(td, raw) {
   if (raw) td.dataset.v = raw; else delete td.dataset.v;
   td.textContent = raw;
   td.classList.toggle('n', NUM.test(raw.trim()));
   td.classList.toggle('pend', raw.startsWith('=') && raw.length > 1);
   td.title = td.classList.contains('pend') ? 'Se calcula al guardar' : '';
-  (edits[td.closest('.sheet').dataset.name] ||= {})[td.dataset.a] = raw;
+  (edits[td.closest('.sheet').dataset.name] ||= {})[td.dataset.a] = toSave(td, raw);
   setDirty(true);
   if (td === cur) showRaw(raw);
 }
@@ -617,31 +566,66 @@ try {
   return page(path.basename(file), `<div class="fx"><span class="addr">—</span><i class="fxi" hidden>fx</i><input class="val" spellcheck="false" aria-label="Contenido de la celda"></div><div class="grid">${sheets.join('')}</div>${tabs}`, { css: SHEET_CSS, script, nonce: nonceOf(), edit: editable });
 }
 
-// PowerPoint: cada diapositiva con su título, su texto y sus imágenes (sin el diseño)
+// PowerPoint: cada diapositiva con su título, su texto, sus tablas y sus imágenes (sin el diseño), en el
+// orden de la presentación y sin las ocultas
+const attrOf = (tag, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+const relsOf = (xml) => new Map([...xml.matchAll(/<Relationship\b[^>]*>/g)].map((m) => [attrOf(m[0], 'Id'), decodeXml(attrOf(m[0], 'Target') || '')]));
+// Lo que hay en una diapositiva: { title, parts: [{ text, level } | { table }] }
+export function slideParts(xml) {
+  xml = xml.replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, '');
+  const paras = (x) => [...x.matchAll(/<a:p(?:\s[^>]*)?>([\s\S]*?)<\/a:p>/g)].map((m) => ({
+    text: [...m[1].matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\b/g)].map((t) => (t[1] === undefined ? '\n' : decodeXml(t[1]))).join(''),
+    level: +(attrOf(/<a:pPr\b[^>]*>/.exec(m[1])?.[0] || '', 'lvl') || 0),
+  })).filter((p) => p.text.trim());
+  let title = '';
+  const parts = [];
+  for (const m of xml.matchAll(/<p:sp(?:\s[^>]*)?>[\s\S]*?<\/p:sp>|<a:tbl(?:\s[^>]*)?>[\s\S]*?<\/a:tbl>/g)) {
+    if (m[0].startsWith('<a:tbl')) {
+      parts.push({ table: [...m[0].matchAll(/<a:tr(?:\s[^>]*)?>([\s\S]*?)<\/a:tr>/g)].map((r) => [...r[1].matchAll(/<a:tc(?:\s[^>]*)?>([\s\S]*?)<\/a:tc>/g)].map((c) => paras(c[1]).map((p) => p.text).join('\n'))) });
+      continue;
+    }
+    const ph = /<p:ph\b[^>]*>/.exec(m[0])?.[0] || '';
+    const type = attrOf(ph, 'type') || '';
+    if (/^(sldNum|dt|ftr)$/.test(type)) continue;
+    const ps = paras(m[0]);
+    if (/^(title|ctrTitle)$/.test(type) && !title) title = ps.map((p) => p.text).join('\n');
+    else parts.push(...ps);
+  }
+  return { title, parts };
+}
 async function pptxPage(file) {
   const JSZip = (await import('jszip')).default;
   const zip = await JSZip.loadAsync(fs.readFileSync(file));
-  const names = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => parseInt(a.match(/\d+/)[0], 10) - parseInt(b.match(/\d+/)[0], 10));
-  const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const read = async (n) => (zip.file(n) ? zip.file(n).async('string') : '');
+  const main = await read('ppt/presentation.xml');
+  const rels = relsOf(await read('ppt/_rels/presentation.xml.rels'));
+  let names = [...main.matchAll(/<p:sldId\b[^>]*>/g)].map((m) => rels.get(attrOf(m[0], 'r:id'))).filter(Boolean)
+    .map((t) => (t.startsWith('/') ? t.slice(1) : path.posix.join('ppt', t))).filter((n) => zip.file(n));
+  if (!names.length) names = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => parseInt(a.match(/\d+/)[0], 10) - parseInt(b.match(/\d+/)[0], 10));
+  const size = /<p:sldSz\b[^>]*>/.exec(main)?.[0] || '';
+  const ratio = +attrOf(size, 'cx') / +attrOf(size, 'cy');
   const slides = [];
+  let off = 0;
   for (const [i, n] of names.entries()) {
-    const xml = await zip.file(n).async('string');
-    const paras = [...xml.matchAll(/<a:p>([\s\S]*?)<\/a:p>/g)].map((m) => [...m[1].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => decode(t[1])).join('')).filter((t) => t.trim());
-    const isTitle = /type="(ctrTitle|title)"/.test(xml);
-    // Imágenes de la diapositiva (sus relaciones)
+    const xml = await read(n);
+    if (/<p:sld\b[^>]*\sshow="(0|false)"/.test(xml)) { off++; continue; }
+    const { title, parts } = slideParts(xml);
+    // Sus imágenes, en el orden en que aparecen
+    const media = relsOf(await read(`${path.posix.dirname(n)}/_rels/${path.posix.basename(n)}.rels`));
     const imgs = [];
-    const rels = zip.file(n.replace('slides/', 'slides/_rels/') + '.rels');
-    if (rels) {
-      const rx = await rels.async('string');
-      for (const m of rx.matchAll(/Target="\.\.\/media\/([^"]+\.(png|jpe?g|gif))"/gi)) {
-        const f = zip.file(`ppt/media/${m[1]}`);
-        if (f && imgs.length < 2) imgs.push(`data:image/${m[2].toLowerCase().replace('jpg', 'jpeg')};base64,${await f.async('base64')}`);
-      }
+    for (const id of new Set([...xml.matchAll(/\br:embed="([^"]+)"/g)].map((m) => m[1]))) {
+      const t = media.get(id) || '';
+      const f = zip.file(t.startsWith('/') ? t.slice(1) : path.posix.join(path.posix.dirname(n), t));
+      const mime = MIME[extOf(t)];
+      if (f && /^image\//.test(mime || '') && imgs.length < 6) imgs.push(`data:${mime};base64,${await f.async('base64')}`);
     }
-    const [first, ...rest] = paras;
-    slides.push(`<section class="slide">${first ? `<h2>${esc(first)}</h2>` : ''}${rest.map((p) => `<p>${esc(p)}</p>`).join('')}${imgs.map((s) => `<img src="${s}" alt="">`).join('')}<span class="num">${i + 1}${isTitle && i === 0 ? '' : ''}</span></section>`);
+    const body = parts.map((p) => (p.table
+      ? `<table>${p.table.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`
+      : `<p${p.level ? ` style="margin-left:${p.level * 1.4}em"` : ''}>${esc(p.text)}</p>`)).join('');
+    slides.push(`<section class="slide"${ratio > 0.3 && ratio < 4 ? ` style="aspect-ratio:${ratio.toFixed(4)}"` : ''}>${title ? `<h2>${esc(title)}</h2>` : ''}${body}${imgs.map((s) => `<img src="${s}" alt="">`).join('')}<span class="num">${i + 1}</span></section>`);
   }
-  return page(path.basename(file), slides.length ? `<div class="slides">${slides.join('')}</div>` : '<p class="note">La presentación no tiene diapositivas.</p>', { css: SLIDES_CSS });
+  const more = off ? `<p class="note">${off === 1 ? 'Hay 1 diapositiva oculta' : `Hay ${off} diapositivas ocultas`} que no se enseña${off === 1 ? '' : 'n'}.</p>` : '';
+  return page(path.basename(file), slides.length ? `<div class="slides">${slides.join('')}${more}</div>` : more || '<p class="note">La presentación no tiene diapositivas.</p>', { css: SLIDES_CSS });
 }
 
 // PDF con pdf.js: se ve como en el visor de Firefox y se puede escribir texto, dibujar, resaltar y
@@ -732,12 +716,71 @@ fmt.saved = () => doc.annotationStorage.resetModified();`;
   return page(path.basename(file), body, { css: PDF_CSS, script, nonce: nonceOf(), pdf: true, edit: true, head: `<link rel="stylesheet" href="${base}web/pdf_viewer.css">` });
 }
 
-async function convert(file, ed) {
+async function convert(file, ed, at) {
   const ext = extOf(file);
   if (ext === 'docx') return docxPage(file, ed);
-  if (ext === 'md' || ext === 'markdown') return markdownPage(file);
+  if (ext === 'md' || ext === 'markdown') return markdownPage(file, at);
   if (ext === 'pptx') return pptxPage(file);
   return sheetPage(file, ed);
+}
+// Los cambios de la vista, dentro del archivo
+async function patched(file, data) {
+  const ext = extOf(file);
+  const buf = fs.readFileSync(file);
+  if (ext === 'docx') return patchDocx(buf, data.parrafos || []);
+  if (ext === 'xlsx' || ext === 'xlsm') return patchXlsx(buf, data.hojas || {});
+  const { text, enc, bom } = decodeText(buf);
+  const cells = Object.values(data.hojas || {})[0] || {};
+  return encodeText(patchCsv(text, cells, ext === 'tsv' ? '\t' : sniffCsv(text)), enc, bom);
+}
+
+// El hilo: se abre al hacer falta, atiende varias cosas a la vez y se cierra tras un rato sin uso
+const JOBS = { convert, patched };
+if (!isMainThread && workerData?.docview) {
+  parentPort.on('message', async ({ id, job, args }) => {
+    try { parentPort.postMessage({ id, out: await JOBS[job](...args) }); }
+    catch (e) { parentPort.postMessage({ id, error: { message: e?.message || String(e), code: e?.code } }); }
+  });
+}
+const JOB_LIMIT = 90000;
+const WORKER_IDLE = 60000;
+let worker = null;
+let jobSeq = 0;
+const jobs = new Map(); // id -> { resolve, reject, timer }
+let idleTimer = null;
+function dropWorker(err) {
+  const w = worker;
+  worker = null;
+  clearTimeout(idleTimer);
+  for (const j of jobs.values()) { clearTimeout(j.timer); j.reject(err); }
+  jobs.clear();
+  w?.removeAllListeners();
+  w?.on('error', () => {});
+  w?.terminate();
+}
+function inWorker(job, ...args) {
+  if (!worker) {
+    const w = worker = new Worker(new URL(import.meta.url), { workerData: { docview: true } });
+    w.on('message', ({ id, out, error }) => {
+      const j = jobs.get(id);
+      if (!j) return;
+      jobs.delete(id);
+      clearTimeout(j.timer);
+      if (!jobs.size) { w.unref(); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!jobs.size) dropWorker(); }, WORKER_IDLE); idleTimer.unref?.(); }
+      if (error) j.reject(Object.assign(new Error(error.message), { code: error.code }));
+      else j.resolve(out);
+    });
+    w.on('error', (e) => { if (worker === w) dropWorker(e); });
+    w.on('exit', () => { if (worker === w) dropWorker(new Error('La conversión se ha interrumpido')); });
+  }
+  clearTimeout(idleTimer);
+  worker.ref();
+  return new Promise((resolve, reject) => {
+    const id = ++jobSeq;
+    const timer = setTimeout(() => dropWorker(new Error('Ha tardado demasiado: es muy grande para verlo aquí')), JOB_LIMIT);
+    jobs.set(id, { resolve, reject, timer });
+    worker.postMessage({ id, job, args });
+  });
 }
 
 // Lo que pdf.js necesita de su paquete (nada más de node_modules)
@@ -747,7 +790,7 @@ const MAX_SAVE = 300 * 1024 * 1024;
 const BUSY = '¿Está abierto en otra aplicación (Word, Excel…)? Ciérralo y vuelve a guardar.';
 const MAX_TEXT = 5 * 1024 * 1024;
 // Documentos que nunca se editan como texto (son zip o binarios aunque empiecen como texto)
-const DOC_BINARY = new Set(['docx', 'xlsx', 'xlsm', 'xls', 'ods', 'pptx', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'zip', 'exe', 'dll']);
+const DOC_BINARY = new Set(['docx', 'xlsx', 'xlsm', 'xls', 'ods', 'pptx', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', ...VIDEO, ...AUDIO, 'zip', 'exe', 'dll']);
 // Binario: un byte nulo al principio (UTF-16 también lo tiene: tampoco se edita aquí)
 const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 
@@ -833,15 +876,9 @@ export function createDocView({ log = () => {} } = {}) {
         if (body.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('El PDF guardado no es válido');
         out = body;
       } else {
-        const data = JSON.parse(body.toString('utf8'));
-        if (ext === 'docx') out = await patchDocx(fs.readFileSync(file), data.parrafos || []);
-        else if (ext === 'xlsx' || ext === 'xlsm') out = await patchXlsx(fs.readFileSync(file), data.hojas || {});
-        else {
-          const text = fs.readFileSync(file, 'utf8');
-          const plain = text.replace(/^﻿/, '');
-          const cells = Object.values(data.hojas || {})[0] || {};
-          out = Buffer.from(patchCsv(text, cells, ext === 'tsv' ? '\t' : sniffCsv(plain)), 'utf8');
-        }
+        out = Buffer.from(await inWorker('patched', file, JSON.parse(body.toString('utf8'))));
+        // Mientras se preparaba, ¿lo ha cambiado otro?
+        if (Math.floor(fs.statSync(file).mtimeMs) !== Math.floor(st.mtimeMs)) return json(res, 409, { error: 'El archivo ha cambiado mientras lo editabas. Descarta para ver la versión nueva.' });
       }
       writeAtomic(file, out);
       json(res, 200, { ok: true, ver: Math.floor(fs.statSync(file).mtimeMs) });
@@ -851,15 +888,69 @@ export function createDocView({ log = () => {} } = {}) {
     }
   }
 
-  function servePdfjs(res, rel, fail) {
-    const parts = rel.split('/');
-    if (!PDFJS || !PDFJS_DIRS.has(parts[0]) || parts.some((p) => !p || p === '..' || p === '.')) return fail(404, 'No');
-    const file = path.join(PDFJS, ...parts);
+  // Un archivo de node_modules (pdf.js, Mermaid, KaTeX…)
+  function serveLib(res, file, fail) {
     let st;
     try { st = fs.statSync(file); } catch { return fail(404, 'No'); }
     if (!st.isFile()) return fail(404, 'No');
-    res.writeHead(200, { 'content-type': `${PDFJS_MIME[extOf(file)] || 'application/octet-stream'}${/^(m?js|css|json|svg)$/.test(extOf(file)) ? '; charset=utf-8' : ''}`, 'content-length': st.size, 'cache-control': 'max-age=3600' });
+    const ext = extOf(file);
+    res.writeHead(200, { 'content-type': `${PDFJS_MIME[ext] || MIME[ext] || 'application/octet-stream'}${/^(m?js|css|json|svg)$/.test(ext) ? '; charset=utf-8' : ''}`, 'content-length': st.size, 'cache-control': 'max-age=3600' });
     fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+  }
+  function servePdfjs(res, rel, fail) {
+    const parts = rel.split('/');
+    if (!PDFJS || !PDFJS_DIRS.has(parts[0]) || parts.some((p) => !p || p === '..' || p === '.')) return fail(404, 'No');
+    serveLib(res, path.join(PDFJS, ...parts), fail);
+  }
+
+  // Un archivo, entero o el trozo que se pide (sin eso no se puede avanzar en un vídeo)
+  function sendFile(req, res, file, st, headers) {
+    const ext = extOf(file);
+    headers = { ...headers, 'accept-ranges': 'bytes', 'content-type': `${MIME[ext] || 'application/octet-stream'}${/^(html?|css|js|mjs|json|txt|svg)$/.test(ext) ? '; charset=utf-8' : ''}` };
+    let [start, end] = [0, st.size - 1];
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    const part = m && (m[1] || m[2]);
+    if (part) {
+      if (m[1]) { start = +m[1]; if (m[2]) end = Math.min(end, +m[2]); } else start = Math.max(0, st.size - +m[2]);
+      if (start > end) { res.writeHead(416, { ...headers, 'content-range': `bytes */${st.size}` }); return res.end(); }
+      headers['content-range'] = `bytes ${start}-${end}/${st.size}`;
+    }
+    res.writeHead(part ? 206 : 200, { ...headers, 'content-length': Math.max(0, end - start + 1) });
+    if (req.method === 'HEAD' || !st.size) return res.end();
+    const stream = fs.createReadStream(file, { start, end }).on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  }
+
+  // Páginas escritas en el chat: cada una en su origen, con localStorage propio y sin límite de tamaño
+  const pages = new Map(); // id -> html
+  const PAGE_HOST = /^a-([a-f0-9]{20})\.localhost(?::\d+)?$/i;
+  async function pageUrl(key, html) {
+    await ready;
+    const id = crypto.createHmac('sha256', secret).update(`página:${key}`).digest('hex').slice(0, 20);
+    pages.delete(id);
+    pages.set(id, String(html));
+    while (pages.size > 60) pages.delete(pages.keys().next().value);
+    return `http://a-${id}.localhost:${ports.raw}/`;
+  }
+
+  // Una ruta desde la raíz (/css/x.css) en una página que no está en la raíz del servidor: se busca desde su
+  // carpeta hacia arriba. Solo la pide así quien ya conoce la dirección con el token (Referer)
+  function fromRoot(req, url) {
+    let ref;
+    try { ref = new URL(req.headers.referer || ''); } catch { return null; }
+    const [, t, id, ...rest] = ref.pathname.split('/');
+    const root = t === token && roots.get(id);
+    if (!root) return null;
+    let rel;
+    let dir;
+    try { rel = decodeURIComponent(url.pathname).replace(/^\/+/, ''); dir = path.dirname(path.resolve(root, decodeURIComponent(rest.join('/')))); } catch { return null; }
+    for (; inside(root, dir); dir = path.dirname(dir)) {
+      const f = path.resolve(dir, rel);
+      if (inside(root, f) && fs.existsSync(f)) return `/${token}/${id}/${path.relative(root, f).split(path.sep).map(encodeURIComponent).join('/')}${url.search}`;
+      if (same(dir, root)) break;
+    }
+    return null;
   }
 
   // edit: el origen de las vistas (convierte, guarda y sirve pdf.js); el otro, el archivo tal cual
@@ -867,8 +958,21 @@ export function createDocView({ log = () => {} } = {}) {
     const fail = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
     const url = new URL(req.url, 'http://x');
     const parts = url.pathname.split('/');
-    if (parts[1] !== token) return fail(403, 'No');
+    const own = !edit && PAGE_HOST.exec(req.headers.host || '');
+    if (own) {
+      const html = url.pathname === '/' ? pages.get(own[1].toLowerCase()) : undefined;
+      if (html === undefined) return fail(404, 'No existe');
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(html);
+    }
+    if (parts[1] !== token) {
+      const to = !edit && fromRoot(req, url);
+      if (!to) return fail(403, 'No');
+      res.writeHead(307, { location: to, 'cache-control': 'no-store' });
+      return res.end();
+    }
     if (edit && parts[2] === '_pdfjs') return servePdfjs(res, parts.slice(3).join('/'), fail);
+    if (!edit && parts[2] === '_lib') { const f = libFile(parts.slice(3).join('/')); return f ? serveLib(res, f, fail) : fail(404, 'No'); }
     if (!roots.has(parts[2])) return fail(403, 'No');
     const root = roots.get(parts[2]);
     let file;
@@ -887,8 +991,15 @@ export function createDocView({ log = () => {} } = {}) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, 'No');
     let st;
     try { st = fs.statSync(file); } catch { return fail(404, 'No existe (¿se ha movido o borrado?)'); }
-    if (!st.isFile()) return fail(404, 'No es un archivo');
     const headers = { 'cache-control': 'no-store' };
+    // Una carpeta: su index.html, como cualquier servidor
+    if (st.isDirectory() && !edit) {
+      if (!url.pathname.endsWith('/')) { res.writeHead(307, { ...headers, location: `${url.pathname}/${url.search}` }); return res.end(); }
+      file = path.join(file, 'index.html');
+      try { st = fs.statSync(file); } catch { return fail(404, 'No existe (¿se ha movido o borrado?)'); }
+      return st.isFile() ? sendFile(req, res, file, st, headers) : fail(404, 'No es un archivo');
+    }
+    if (!st.isFile()) return fail(404, 'No es un archivo');
     const html = (p) => p.then((out) => {
       res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8' });
       res.end(out);
@@ -899,14 +1010,16 @@ export function createDocView({ log = () => {} } = {}) {
     });
     if (edit && url.searchParams.has('ver')) {
       const ed = EDITABLE.has(ext) ? { key: keyFor(file), ver: Math.floor(st.mtimeMs) } : null;
-      if (CONVERT.has(ext)) return html(convert(file, ed));
+      if (CONVERT.has(ext) && !RAW_VIEW.has(ext)) return html(inWorker('convert', file, ed));
       if (ext === 'pdf' && PDFJS) return html(pdfPage(file, ed, `/${token}/_pdfjs/`));
+    }
+    if (!edit && url.searchParams.has('ver') && RAW_VIEW.has(ext)) {
+      return html(CONVERT.has(ext) ? inWorker('convert', file, null, { root, base: `/${token}/` }) : Promise.resolve(mediaPage(file)));
     }
     // El origen de las vistas no sirve nada que lleve scripts (HTML, SVG): leería la clave de al lado
     if (edit && !PLAIN.has(ext)) return fail(403, 'No');
-    res.writeHead(200, { ...headers, 'content-type': `${MIME[ext] || 'application/octet-stream'}${/^(html?|css|js|mjs|json|txt|svg)$/.test(ext) ? '; charset=utf-8' : ''}`, 'content-length': st.size });
-    if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    if (!edit) noteAsset(req.headers.referer, file);
+    sendFile(req, res, file, st, headers);
   }
   const servers = { raw: http.createServer((q, s) => serve(q, s, false)), edit: http.createServer((q, s) => serve(q, s, true)) };
   const ready = Promise.all(Object.entries(servers).map(([k, srv]) => new Promise((resolve) => {
@@ -918,9 +1031,11 @@ export function createDocView({ log = () => {} } = {}) {
   async function urlFor(file, cwd) {
     await ready;
     const abs = path.resolve(file);
-    // La carpeta personal o la raíz del disco, nunca como raíz si no hace falta (expondrían demasiado)
+    // La carpeta personal o la raíz del disco, nunca como raíz si no hace falta (expondrían demasiado). Lo de
+    // una carpeta oculta (.github), desde la suya: el servidor no pasa por ellas
     const base = cwd && path.resolve(cwd);
-    const root = base && inside(base, abs) && base !== path.parse(abs).root && !same(base, HOME) ? base : path.dirname(abs);
+    const dots = base && path.relative(base, path.dirname(abs)).split(path.sep).some((p) => p.startsWith('.'));
+    const root = base && inside(base, abs) && !dots && base !== path.parse(abs).root && !same(base, HOME) ? base : path.dirname(abs);
     const key = IS_WIN ? root.toLowerCase() : root;
     let id = rootIds.get(key);
     if (!id) {
@@ -930,28 +1045,100 @@ export function createDocView({ log = () => {} } = {}) {
     }
     const rel = path.relative(root, abs).split(path.sep).map(encodeURIComponent).join('/');
     const ext = extOf(abs);
-    const view = CONVERT.has(ext) || (ext === 'pdf' && PDFJS);
-    return `http://127.0.0.1:${view ? ports.edit : ports.raw}/${token}/${id}/${rel}${view ? '?ver' : ''}`;
+    const raw = RAW_VIEW.has(ext);
+    const view = raw || CONVERT.has(ext) || (ext === 'pdf' && PDFJS);
+    return `http://127.0.0.1:${view && !raw ? ports.edit : ports.raw}/${token}/${id}/${rel}${view ? '?ver' : ''}`;
   }
 
+  // Al revés: qué archivo es una dirección del servidor (enlaces de un documento a otro). any: también los de
+  // fuera de la raíz (_ext), que solo escribe el conversor de Markdown
+  function fileOf(href, any = false) {
+    try {
+      const u = new URL(href);
+      if (u.hostname !== '127.0.0.1' || ![ports.raw, ports.edit].includes(+u.port)) return null;
+      const [, t, id, ...rest] = u.pathname.split('/');
+      if (t !== token) return null;
+      const rel = decodeURIComponent(rest.join('/'));
+      const file = id === '_ext' ? (any && path.isAbsolute(rel) ? path.resolve(rel) : null) : roots.has(id) ? path.resolve(roots.get(id), rel) : null;
+      return file && (id === '_ext' || inside(roots.get(id), file)) ? { file, view: u.searchParams.has('ver'), hash: u.hash } : null;
+    } catch { return null; }
+  }
+  // Las carpetas de las que tira cada HTML (../css, js/…): se apuntan al servirlas y se vigilan con él
+  const usedDirs = new Map(); // HTML → sus carpetas
+  const ownerOf = new Map(); // un CSS o JS suyo → el HTML (lo que pide un @import o un módulo)
+  const watchers = new Map(); // HTML vigilado → cómo añadirle una carpeta
+  const fileKeyOf = (f) => (process.platform === 'linux' ? f : f.toLowerCase());
+  function noteAsset(referer, file) {
+    const from = referer && fileOf(referer);
+    if (!from) return;
+    const doc = /^html?$/.test(extOf(from.file)) ? fileKeyOf(from.file) : ownerOf.get(fileKeyOf(from.file));
+    if (!doc || fileKeyOf(file) === doc) return;
+    if (/^(css|m?js)$/.test(extOf(file))) {
+      ownerOf.set(fileKeyOf(file), doc);
+      if (ownerOf.size > 500) ownerOf.delete(ownerOf.keys().next().value);
+    }
+    let dirs = usedDirs.get(doc);
+    if (!dirs) {
+      usedDirs.set(doc, dirs = new Set());
+      if (usedDirs.size > 60) usedDirs.delete(usedDirs.keys().next().value);
+    }
+    const dir = path.dirname(file);
+    if (dirs.has(dir) || dirs.size >= 12) return;
+    dirs.add(dir);
+    for (const add of watchers.get(doc) || []) add(dir);
+  }
+  // La versión de un archivo, para saber si la vista ya la tiene
+  const version = async (file) => { try { return Math.floor((await fs.promises.stat(file)).mtimeMs); } catch { return null; } };
+
   // Vigilar un archivo (su carpeta: los programas suelen reemplazarlo en vez de escribir encima).
-  // Para HTML, cualquier cambio de la carpeta (sus CSS, JS, imágenes)
+  // Para HTML, cualquier cambio de la carpeta y de las que usa (sus CSS, JS, imágenes). onChange(true) si lo han borrado
   function watch(file, onChange) {
     const abs = path.resolve(file);
     const dir = path.dirname(abs);
-    const base = path.basename(abs);
+    // Windows y macOS no distinguen mayúsculas (y macOS guarda los acentos a su manera)
+    const norm = (n) => { n = n.normalize('NFC'); return process.platform === 'linux' ? n : n.toLowerCase(); };
+    const base = norm(path.basename(abs));
     const any = /^html?$/.test(extOf(abs));
     let timer = null;
+    let since = 0;
+    let gone = !fs.existsSync(abs);
     let w;
+    const fire = (sure) => {
+      since = 0;
+      if (fs.existsSync(abs)) { gone = false; onChange(false); return; }
+      if (gone) return;
+      // Muchos programas lo borran y lo vuelven a crear al guardar: se espera un poco antes de avisar
+      if (sure) { gone = true; onChange(true); } else timer = setTimeout(fire, 1200, true);
+    };
+    const bump = (_ev, name) => {
+      if (!any && name && norm(name) !== base) return;
+      const now = Date.now();
+      since ||= now;
+      clearTimeout(timer);
+      // Al parar de cambiar; si no para (un registro que crece), cada segundo y medio
+      timer = setTimeout(fire, Math.max(0, Math.min(350, since + 1500 - now)));
+    };
     try {
-      w = fs.watch(dir, (_ev, name) => {
-        if (!any && name && name !== base) return;
-        clearTimeout(timer);
-        timer = setTimeout(() => { if (fs.existsSync(abs)) onChange(); }, 350);
-      });
+      w = fs.watch(dir, bump);
       w.on('error', () => {});
-    } catch (e) { log(e); return () => {}; }
-    return () => { clearTimeout(timer); try { w.close(); } catch {} };
+    } catch (e) { if (e.code !== 'ENOENT') log(e); return () => {}; }
+    const extra = new Map();
+    const add = (d) => {
+      if (same(d, dir) || extra.has(d)) return;
+      try { const x = fs.watch(d, bump); x.on('error', () => {}); extra.set(d, x); } catch {}
+    };
+    const key = fileKeyOf(abs);
+    if (any) {
+      for (const d of usedDirs.get(key) || []) add(d);
+      if (!watchers.has(key)) watchers.set(key, new Set());
+      watchers.get(key).add(add);
+    }
+    return () => {
+      clearTimeout(timer);
+      const set = watchers.get(key);
+      if (set?.delete(add) && !set.size) watchers.delete(key);
+      for (const x of [w, ...extra.values()]) try { x.close(); } catch {}
+    };
   }
 
   // Cualquier archivo de texto (código, Markdown, HTML, SVG, CSV…): el editor del panel lo edita. Lo que
@@ -962,9 +1149,10 @@ export function createDocView({ log = () => {} } = {}) {
       if (!st.isFile()) return { error: 'No es un archivo' };
       if (st.size > MAX_TEXT) return { error: 'Demasiado grande para abrirlo en el editor', big: true };
       const buf = await fs.promises.readFile(file);
-      if (isBinary(buf)) return { error: 'No es un archivo de texto', binary: true };
+      const utf16 = /^(fffe|feff)$/.test(buf.subarray(0, 2).toString('hex'));
+      if (isBinary(buf) && !utf16) return { error: 'No es un archivo de texto', binary: true };
       try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), ver: Math.floor(st.mtimeMs) }; } catch {}
-      return { text: buf.toString('latin1'), ver: Math.floor(st.mtimeMs), readOnly: 'No está en UTF-8: solo se puede leer' };
+      return { text: decodeText(buf).text, ver: Math.floor(st.mtimeMs), readOnly: 'No está en UTF-8: solo se puede leer' };
     } catch (e) { return { error: e.code === 'ENOENT' ? 'No existe (¿se ha movido o borrado?)' : e.message, gone: e.code === 'ENOENT' }; }
   }
   // force: guardar aunque haya cambiado fuera (el usuario lo ha pedido)
@@ -974,9 +1162,12 @@ export function createDocView({ log = () => {} } = {}) {
       const st = await fs.promises.stat(file).catch((e) => { if (e.code === 'ENOENT' && force) return null; throw e; });
       if (st && !force) {
         if (Math.floor(st.mtimeMs) !== ver) return { error: 'Ha cambiado fuera de aquí mientras lo editabas.', changed: true };
-        if (isBinary(await fs.promises.readFile(file))) return { error: 'No es un archivo de texto' };
       }
-      writeAtomic(file, Buffer.from(text, 'utf8'));
+      const old = st ? await fs.promises.readFile(file) : Buffer.alloc(0);
+      if (!force && isBinary(old)) return { error: 'No es un archivo de texto' };
+      // Con la marca BOM si la tenía (Excel la necesita para los acentos de un CSV)
+      const bom = old.subarray(0, 3).toString('hex') === 'efbbbf';
+      writeAtomic(file, encodeText(text.replace(/^\ufeff/, ''), 'utf-8', bom));
       return { ok: true, ver: Math.floor(fs.statSync(file).mtimeMs) };
     } catch (e) {
       if (!/^(EBUSY|EPERM|EACCES|ENOENT)$/.test(e.code)) log(e);
@@ -984,5 +1175,5 @@ export function createDocView({ log = () => {} } = {}) {
     }
   }
 
-  return { urlFor, watch, readText, saveText, close: () => { servers.raw.close(); servers.edit.close(); } };
+  return { urlFor, pageUrl, fileOf, version, watch, readText, saveText, close: () => { servers.raw.close(); servers.edit.close(); dropWorker(new Error('Cerrado')); } };
 }

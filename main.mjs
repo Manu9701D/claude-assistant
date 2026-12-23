@@ -22,6 +22,7 @@ import { createHttpMcp } from './mcp-http.mjs';
 import { createUnixJobs } from './unix-jobs.mjs';
 import { readOutput, stopTask } from './bgtasks.mjs';
 import { createDocView, PREVIEW_EXT, listFiles } from './docview.mjs';
+import { createPreview, lockPermissions, canLoad, PREVIEW_PARTITION } from './preview.mjs';
 import { createSchedules, cleanSchedule, nextRun } from './schedules.mjs';
 import { watchHangs } from './hangs.mjs';
 import { SELF_ID, selfPreset, prepareSelf, selfStateFile } from './mejoras.mjs';
@@ -324,7 +325,7 @@ function createWindow(bounds) {
         if (o !== w) continue;
         owner.delete(id);
         const conv = terminals.get(id);
-        if (conv) post(win, 'ui:take-tab', { conv });
+        if (conv) post(win, 'ui:take-tab', { conv, panel: tabPanels.get(conv.id) });
       }
       appWins.delete(w); // desde aquí ya no recibe nada
     });
@@ -386,7 +387,7 @@ class Pane extends EventEmitter {
         if (o !== this) continue;
         owner.delete(id);
         const conv = terminals.get(id);
-        if (conv) post(win, 'ui:take-tab', { conv });
+        if (conv) post(win, 'ui:take-tab', { conv, panel: tabPanels.get(conv.id) });
       }
     }
     appWins.delete(this);
@@ -1068,7 +1069,7 @@ function restartApp() {
   // El chat se vuelve a leer de la transcripción al reabrir
   const tabs = ordered.map((id) => {
     const c = terminals.get(id);
-    return { presetId: c.preset?.id || null, terminal: true, conv: { ...c, messages: [], prompts: [], queue: [], tasks: [] } };
+    return { presetId: c.preset?.id || null, terminal: true, panel: tabPanels.get(id), conv: { ...c, messages: [], prompts: [], queue: [], tasks: [] } };
   });
   const update = readJson(UPDATE_FILE, null);
   // También la cuenta de la ventana principal: si no, al volver mostraría la activa mientras sus pestañas siguen con otra
@@ -1133,7 +1134,7 @@ ipcMain.handle('tabs:boot', (e) => {
   if (w !== win) {
     const ids = [...owner].filter(([, o]) => o === w).map(([id]) => id);
     const sorted = [...tabOrder.filter((id) => ids.includes(id)), ...ids.filter((id) => !tabOrder.includes(id))];
-    return { convs: sorted.map((id) => terminals.get(id)).filter(Boolean), active: tabActive || sorted[0], secondary: true, drafts: sorted.map((id) => [id, takeDraft(id)]).filter(([, d]) => d) };
+    return { convs: sorted.map((id) => terminals.get(id)).filter(Boolean), active: tabActive || sorted[0], secondary: true, drafts: sorted.map((id) => [id, takeDraft(id)]).filter(([, d]) => d), panels: panelsOf(sorted) };
   }
   writeJson(READY_FILE, { at: Date.now(), pid: process.pid });
   fs.rmSync(UPDATE_FILE, { force: true });
@@ -1152,6 +1153,7 @@ ipcMain.handle('tabs:boot', (e) => {
       if (!t.terminal) Object.assign(restore, { resume: !!t.conv.sessionId, messages: [], prompts: [], queue: [], tasks: [] });
       try {
         const conv = createTerminalTab({ id: t.conv.id, presetId: t.presetId, restore });
+        if (t.panel) tabPanels.set(conv.id, t.panel);
         if (pane && half.includes(conv.id)) owner.set(conv.id, pane); else convs.push(conv);
       } catch {}
     }
@@ -1166,7 +1168,7 @@ ipcMain.handle('tabs:boot', (e) => {
     const ids = [...tabOrder.filter(known), ...all.filter((id) => !tabOrder.includes(id))];
     convs = ids.map((id) => terminals.get(id));
   }
-  return { convs, active, note };
+  return { convs, active, note, panels: panelsOf(convs.map((c) => c.id)) };
 });
 
 // ---------- Procesos de cada pestaña (Job Objects de Windows) ----------
@@ -1564,7 +1566,7 @@ ipcMain.handle('tab:create', (e, opts = {}) => {
   if (dest !== win) owner.set(conv.id, dest);
   if (!target) return conv;
   // Una ventana recién creada la recoge al arrancar (tabs:boot); una abierta, como si se la arrastrara
-  if (!target.fresh) post(target, 'ui:take-tab', { conv });
+  if (!target.fresh) post(target, 'ui:take-tab', { conv, panel: tabPanels.get(conv.id) });
   delete target.fresh;
   if (target.isMinimized()) target.restore();
   target.show();
@@ -1794,6 +1796,10 @@ const TAB_GRAB = { x: 170, y: 22 }; // dónde queda el cursor respecto a la vent
 let tabDropHere = null;
 // Lo que había a medio escribir en una pestaña viaja con ella a su nueva ventana (la recoge ui:take-tab o tabs:boot)
 const tabDrafts = new Map();
+// Los documentos que cada pestaña tiene abiertos en el panel: vuelven al reiniciar, al recargar y al cambiar de ventana
+const tabPanels = new Map();
+ipcMain.on('tab:panel', (_e, id, panel) => { if (panel && terminals.has(id)) tabPanels.set(id, panel); else tabPanels.delete(id); });
+const panelsOf = (ids) => ids.map((id) => [id, tabPanels.get(id)]).filter(([, p]) => p);
 const takeDraft = (id) => { const d = tabDrafts.get(id); tabDrafts.delete(id); return d; };
 ipcMain.on('tab:dropped-here', (e, { x, strip } = {}) => { tabDropHere = { w: senderWin(e), x, strip, t: Date.now() }; });
 ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
@@ -1832,7 +1838,7 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
       owner.set(id, target);
       setTabAccount(id, acc); // después de cambiarla de ventana: la vuelve a abrir la de destino
     }
-    post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x, draft });
+    post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x, draft, panel: conv && tabPanels.get(conv.id) });
     target.focus();
   } else if (alone && !from.host) {
     from.setPosition(p.x - TAB_GRAB.x, p.y - TAB_GRAB.y);
@@ -1899,7 +1905,7 @@ ipcMain.handle('win:split', (e, { id, account, draft } = {}) => {
   const half = id && convOf(id) && sameAccount(acc, accountOfWin(host)) && otherHalf(from);
   if (half) {
     owner.set(id, half);
-    post(half, 'ui:take-tab', { conv: convOf(id), draft: takeDraft(id) });
+    post(half, 'ui:take-tab', { conv: convOf(id), draft: takeDraft(id), panel: tabPanels.get(id) });
     half.focus();
     return 'moved';
   }
@@ -1940,6 +1946,7 @@ ipcMain.handle('tab:close', (_e, id) => {
   owner.delete(id);
   termchat.detach(id);
   team.closed(id);
+  tabPanels.delete(id);
   terminals.close(id); // también todo lo que lanzó la pestaña (shells, servidores…)
   // Incógnito: se borra cuando el proceso ya ha salido (y otra vez más tarde, por si algo seguía escribiendo)
   if (conv?.incognito) {
@@ -2097,21 +2104,22 @@ ipcMain.handle('presets:reorder', (_e, ids) => {
 });
 ipcMain.handle('tab:get', (_e, id) => terminals.get(id) || null);
 // Vista previa de un bloque HTML del chat (como los artefactos de claude.ai): ventana aparte, aislada
-// (URL data:, sin preload, sandbox y sesión en memoria propia); los enlaces, al navegador
-ipcMain.handle('preview:html', (e, html) => {
+// (servida de memoria en su propio origen, sin preload, sandbox y sesión en memoria propia); los enlaces, al navegador
+ipcMain.handle('preview:html', async (e, html) => {
+  const url = await docView.pageUrl(`ventana:${crypto.createHash('sha1').update(String(html)).digest('hex')}`, html);
   const parent = BrowserWindow.fromWebContents(e.sender);
   const pw = new BrowserWindow({
     width: 1000, height: 760, title: 'Vista previa', autoHideMenuBar: true,
     ...(IS_MAC ? {} : { icon: winIcon }),
     backgroundColor: '#ffffff',
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'vista-previa', spellcheck: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: PREVIEW_PARTITION, spellcheck: false },
   });
   if (parent) { const [x, y] = parent.getPosition(); pw.setPosition(x + 60, y + 60); }
   const outside = (url) => { if (/^https?:/.test(url)) shell.openExternal(url); };
   pw.webContents.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
-  pw.webContents.on('will-navigate', (ev, url) => { ev.preventDefault(); outside(url); });
-  pw.webContents.on('page-title-updated', (ev, title) => { ev.preventDefault(); pw.setTitle(title && !title.startsWith('data:') ? `Vista previa · ${title}` : 'Vista previa'); });
-  pw.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(String(html).slice(0, 1500000))}`);
+  pw.webContents.on('will-navigate', (ev, to) => { if (to.split('#')[0] === url) return; ev.preventDefault(); outside(to); });
+  pw.webContents.on('page-title-updated', (ev, title) => { ev.preventDefault(); pw.setTitle(title && !/^a-[a-f0-9]{20}\.localhost/.test(title) ? `Vista previa · ${title}` : 'Vista previa'); });
+  pw.loadURL(url).catch(() => {});
 });
 // Documentos en el panel lateral (Word, Excel, PDF, HTML, imágenes…): los sirve docview.mjs en
 // 127.0.0.1 y cada ventana vigila el que enseña para recargarlo al cambiar
@@ -2119,6 +2127,9 @@ const docView = createDocView({ log: logError('vista previa') });
 const docWatch = new Map(); // webContents.id -> (archivo -> dejar de vigilarlo)
 app.on('will-quit', () => docView.close());
 ipcMain.handle('preview:file', (_e, file, cwd) => (file && fs.existsSync(file) ? docView.urlFor(file, cwd) : null));
+// Una página escrita en el chat (artefacto), en su propio origen
+ipcMain.handle('preview:page', (_e, key, html) => docView.pageUrl(String(key), html));
+ipcMain.handle('preview:version', (_e, file) => docView.version(String(file)));
 ipcMain.handle('preview:readText', (_e, file) => docView.readText(String(file)));
 ipcMain.handle('preview:saveText', (_e, file, text, ver, force) => docView.saveText(String(file), text, Number(ver), !!force));
 // La versión de antes de la sesión de un archivo que Claude ha cambiado (pestaña «Cambios» del panel)
@@ -2144,15 +2155,14 @@ ipcMain.handle('preview:watch', (e, files) => {
   const list = [...new Set((Array.isArray(files) ? files : files ? [files] : []).map(String))].slice(0, 30);
   const old = docWatch.get(wc.id) || new Map();
   for (const [f, stop] of old) if (!list.includes(f)) { stop(); old.delete(f); }
-  for (const f of list) if (!old.has(f)) old.set(f, docView.watch(f, () => { if (!wc.isDestroyed()) wc.send('preview:changed', f); }));
+  for (const f of list) if (!old.has(f)) old.set(f, docView.watch(f, (gone) => { if (!wc.isDestroyed()) wc.send('preview:changed', { file: f, gone }); }));
   docWatch.set(wc.id, old);
   if (!wc.docWatched) { wc.docWatched = true; wc.once('destroyed', () => { for (const stop of docWatch.get(wc.id)?.values() || []) stop(); docWatch.delete(wc.id); }); }
 });
 ipcMain.handle('show-in-folder', (_e, p) => shell.showItemInFolder(p));
-// El panel de artefactos pinta el HTML en un <webview>: siempre aislado como la ventana de arriba
-// (sin preload ni Node, sandbox, sesión en memoria propia; solo URL data: o un servidor de este equipo,
-// como una vista previa en vivo); los demás enlaces, al navegador
-const LOCAL_URL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
+// El panel pinta las páginas en un <webview>: siempre aislado como la ventana de arriba (sin preload ni Node,
+// sandbox, sesión en memoria propia; solo direcciones de este equipo). Lo que pueden hacer, en preview.mjs.
+const preview = createPreview({ docView, send, openExternal: (url) => shell.openExternal(url), tabOf: (id) => terminals.get(id) });
 // El navegador integrado (browser.mjs) es la excepción: su propia sesión persistente y cualquier web
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (ev, prefs, params) => {
@@ -2160,62 +2170,24 @@ app.on('web-contents-created', (_e, wc) => {
     Object.assign(prefs, { sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webviewTag: false, spellcheck: false, plugins: true });
     const src = String(params.src || '');
     if (params.partition === BROWSER_PARTITION) { if (!browser.isWebUrl(src)) ev.preventDefault(); return; }
-    params.partition = 'vista-previa';
-    if (!src.startsWith('data:text/html') && !LOCAL_URL.test(src)) ev.preventDefault();
+    params.partition = PREVIEW_PARTITION;
+    if (!canLoad(src)) ev.preventDefault();
   });
   wc.on('did-attach-webview', (_ev, guest) => {
-    if (guest.session === session.fromPartition(BROWSER_PARTITION)) { browser.guestCreated(guest); return; }
-    // Ctrl + rueda (o pellizco) y Ctrl++/-/0 dentro del documento: lo amplía el panel (applyArtZoom en app.js)
-    const zoom = (step) => { if (!wc.isDestroyed()) wc.send('art:zoom', { wcId: guest.id, step }); };
-    // (un paso cada 60 ms: un panel táctil, o una sola muesca a veces, lo pide varias veces seguidas)
-    let wheelAt = 0;
-    guest.on('zoom-changed', (_e, dir) => {
-      const now = Date.now();
-      if (now - wheelAt < 60) return;
-      wheelAt = now;
-      zoom(dir === 'in' ? 1 : -1);
-    });
-    guest.on('before-input-event', (ev, input) => {
-      if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !/^[-+=0]$/.test(input.key)) return;
-      ev.preventDefault();
-      zoom(input.key === '0' ? 0 : input.key === '-' ? -1 : 1);
-    });
-    const outside = (url) => { if (/^https?:/.test(url)) shell.openExternal(url); };
-    guest.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
-    guest.on('will-navigate', (ev, url) => { if (!url.startsWith('data:') && !LOCAL_URL.test(url)) { ev.preventDefault(); outside(url); } });
+    if (guest.session === session.fromPartition(BROWSER_PARTITION)) browser.guestCreated(guest); else preview.guestCreated(guest, wc);
   });
 });
-// Claude abre él mismo una página local en el panel de su pestaña (p. ej., la vista previa en vivo que acaba
-// de arrancar), sin que haya que pulsar el enlace. Espera a que el servidor conteste.
 const browser = createBrowser({ send, log: logError('navegador') });
 ipcMain.on('browser:attach', (_e, convId, wcId) => browser.attach(String(convId), wcId));
 app.whenReady().then(() => {
-  // Sin cámara, micrófono, ubicación ni notificaciones para las webs del navegador integrado
-  const ses = session.fromPartition(BROWSER_PARTITION);
-  const ALLOW = new Set(['clipboard-sanitized-write', 'fullscreen', 'pointerLock']);
-  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(ALLOW.has(perm)));
-  ses.setPermissionCheckHandler((_wc, perm) => ALLOW.has(perm));
+  lockPermissions(BROWSER_PARTITION);
+  lockPermissions(PREVIEW_PARTITION);
 });
-const appTools = [...browser.tools.map((t) => t.name), ...team.tools.map((t) => t.name), 'vista_previa'];
+const appTools = [...browser.tools.map((t) => t.name), ...team.tools.map((t) => t.name), preview.tool.name];
 const appMcp = createHttpMcp({
   name: 'claude-assistant',
-  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace. Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer. Cada pestaña de la app es otra conversación de Claude Code: si el usuario habla de otra pestaña o quiere que colaboren, usa pestanas_listar, pestana_leer, pestana_enviar y pestana_abrir. Un mensaje que empieza por «[Encargo de la pestaña…]», «[Respuesta de la pestaña…]» o «[Aviso de la pestaña…]» lo ha traído la app desde otra pestaña, no lo ha escrito el usuario.',
-  tools: [...browser.tools, ...team.tools, {
-    name: 'vista_previa',
-    description: 'Abre una página de este equipo (http://localhost:<puerto>/…) en el panel lateral de esta pestaña de Claude Assistant, junto al chat. Se ve en vivo: si la página se recarga sola, el usuario ve los cambios al momento. Espera unos segundos a que el servidor conteste.',
-    shape: { url: z.string().describe('http://localhost:<puerto>/… o http://127.0.0.1:<puerto>/…') },
-    run: async ({ url }, { tab }) => {
-      if (!LOCAL_URL.test(url)) throw new Error('Solo páginas de este equipo: http://localhost:<puerto>/… o http://127.0.0.1:<puerto>/…');
-      if (!tab || !terminals.get(tab)) throw new Error('No sé desde qué pestaña llamas: da el enlace en el chat para que lo abra con un clic.');
-      let err;
-      for (let i = 0; i < 16; i++) {
-        try { await fetch(url, { signal: AbortSignal.timeout(2000) }); err = null; break; } catch (e) { err = e; await new Promise((r) => setTimeout(r, 500)); }
-      }
-      if (err) throw new Error(`${url} no contesta: ¿está en marcha el servidor?`);
-      send('ui:art-url', { convId: tab, url });
-      return { content: [{ type: 'text', text: `Abierta en el panel lateral: ${url}. Se actualiza sola si la página lo hace; el usuario puede cerrarla o abrirla en el navegador con ↗.` }] };
-    },
-  }],
+  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace (con captura: true ves cómo queda). Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer. Cada pestaña de la app es otra conversación de Claude Code: si el usuario habla de otra pestaña o quiere que colaboren, usa pestanas_listar, pestana_leer, pestana_enviar y pestana_abrir. Un mensaje que empieza por «[Encargo de la pestaña…]», «[Respuesta de la pestaña…]» o «[Aviso de la pestaña…]» lo ha traído la app desde otra pestaña, no lo ha escrito el usuario.',
+  tools: [...browser.tools, ...team.tools, preview.tool],
 });
 app.on('will-quit', () => appMcp.close());
 ipcMain.handle('tab:rename', (_e, id, title) => {

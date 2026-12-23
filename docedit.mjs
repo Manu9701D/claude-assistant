@@ -4,7 +4,7 @@
 // - Excel: solo las celdas cambiadas (con su estilo); Excel recalcula al abrir.
 // - CSV/TSV: solo las filas cambiadas (las demás, tal cual).
 
-const decodeXml = (s) => s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[\da-f]+);/gi, (m, e) => {
+export const decodeXml = (s) => s.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[\da-f]+);/gi, (m, e) => {
   const l = e.toLowerCase();
   if (l === 'lt') return '<'; if (l === 'gt') return '>'; if (l === 'amp') return '&'; if (l === 'quot') return '"'; if (l === 'apos') return "'";
   return String.fromCodePoint(l[1] === 'x' ? parseInt(l.slice(2), 16) : parseInt(l.slice(1), 10));
@@ -13,6 +13,31 @@ const encXml = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '
 const encAttr = (s) => encXml(s).replace(/"/g, '&quot;');
 const attr = (attrs, name) => { const m = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs); return m ? decodeXml(m[1]) : null; };
 const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
+
+// ---------- Texto ----------
+// Los CSV de Excel suelen venir en Windows-1252 o UTF-16: se guardan como estaban
+export function decodeText(buf) {
+  const as = (enc, b, bom) => ({ text: new TextDecoder(enc, { fatal: enc === 'utf-8', ignoreBOM: true }).decode(b), enc, bom });
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) try { return as('utf-8', buf.subarray(3), true); } catch {}
+  if (buf[0] === 0xff && buf[1] === 0xfe) return as('utf-16le', buf.subarray(2), true);
+  if (buf[0] === 0xfe && buf[1] === 0xff) return as('utf-16be', buf.subarray(2), true);
+  if (buf.length > 3 && buf[1] === 0 && buf[3] === 0) return as('utf-16le', buf, false);
+  if (buf.length > 3 && buf[0] === 0 && buf[2] === 0) return as('utf-16be', buf, false);
+  try { return as('utf-8', buf, false); } catch {}
+  return as('windows-1252', buf, false);
+}
+let ansi = null; // carácter -> byte en Windows-1252
+export function encodeText(text, enc, bom) {
+  if (enc === 'utf-8') return Buffer.concat([Buffer.from(bom ? [0xef, 0xbb, 0xbf] : []), Buffer.from(text, 'utf8')]);
+  if (enc === 'windows-1252') {
+    ansi ||= new Map([...new TextDecoder('windows-1252').decode(Uint8Array.from({ length: 256 }, (_, i) => i))].map((c, i) => [c, i]));
+    const bad = [...text].find((c) => !ansi.has(c));
+    if (bad) throw new Error(`El archivo está en Windows-1252 (ANSI), que no tiene «${bad}»: no es válido guardarlo así. Quita ese carácter o pasa el archivo a UTF-8.`);
+    return Buffer.from([...text].map((c) => ansi.get(c)));
+  }
+  const out = Buffer.from(`${bom ? '\ufeff' : ''}${text}`, 'utf16le');
+  return enc === 'utf-16be' ? out.swap16() : out;
+}
 
 // ---------- Word ----------
 // Párrafos de document.xml en orden, con los trozos de texto (<w:t>) de cada uno. Un párrafo dentro de

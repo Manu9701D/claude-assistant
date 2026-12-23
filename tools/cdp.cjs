@@ -13,7 +13,7 @@ const { spawn } = require('node:child_process');
 const { devtoolsPort } = require('./common.cjs');
 
 const args = process.argv.slice(2);
-const TARGETS = { '--overlay': 'overlay.html', '--snip': 'snip.html', '--whatsapp': 'web.whatsapp.com', '--vista-previa': 'data:text/html' };
+const TARGETS = { '--overlay': 'overlay.html', '--snip': 'snip.html', '--whatsapp': 'web.whatsapp.com', '--vista-previa': '.localhost:' };
 const flag = args.find((a) => a in TARGETS);
 const secondary = args.includes('--secundaria');
 const mac = args.includes('--mac');

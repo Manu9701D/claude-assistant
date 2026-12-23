@@ -65,4 +65,28 @@ function timelineOf(messages) {
   return turns;
 }
 
-if (typeof module !== 'undefined') module.exports = { foldPlain, rankEntry, timelineOf };
+// ---------- Panel de vistas previas ----------
+// Una dirección de este equipo: lo único que se abre en el panel (lo demás, en el navegador)
+const LOCAL_URL = /^https?:\/\/(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0|[\w-]+\.localhost)(:\d+)?([/?#]|$)/i;
+// 0.0.0.0 es «todas las direcciones» para el servidor; para verlo, localhost
+const localUrl = (url) => String(url).replace(/^(https?:\/\/)0\.0\.0\.0(?=[:/?#]|$)/i, '$1localhost');
+
+// Atajos de la app que valen con el foco dentro de un documento del panel. Los de editar y buscar (Ctrl+C, Z,
+// B, F…) siguen siendo del documento. input: { key, control, meta, shift, alt } (before-input-event)
+function appKey({ key, control, meta, shift, alt }, mac = false) {
+  if (key === 'F1') return !control && !alt && !meta;
+  if (alt || !(control || meta)) return false;
+  const k = key.toLowerCase();
+  if (k === 'tab') return control;
+  if (mac ? !meta || control : !control || meta) return false;
+  return shift ? /^[kjdefn]$/.test(k) : /^([kjptnw,1-9]|pageup|pagedown)$/.test(k);
+}
+
+// La pestaña del panel que se cierra al pasar de `max`: la que hace más que no se mira, nunca la que se ve,
+// la que se acaba de abrir (keep) ni una con cambios sin guardar
+function trimVictim(items, { max, active, keep, dirty }) {
+  if (items.length <= max) return null;
+  return items.filter((it) => it !== active && it !== keep && !dirty(it)).sort((a, b) => (a.seenAt || 0) - (b.seenAt || 0))[0] || null;
+}
+
+if (typeof module !== 'undefined') module.exports = { foldPlain, rankEntry, timelineOf, LOCAL_URL, localUrl, appKey, trimVictim };

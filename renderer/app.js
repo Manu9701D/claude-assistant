@@ -293,13 +293,13 @@ const artHead = artEl.querySelector('.artifact-head');
 const artQuick = artEl.querySelector('.art-quick');
 const artEmpty = artEl.querySelector('.art-empty');
 const ART = { html: ['Página', 'html', 'html'], svg: ['SVG', 'svg', 'xml'], mermaid: ['Diagrama', 'mmd', 'plaintext'], markdown: ['Documento', 'md', 'markdown'], conv: ['Conversación', 'md', 'markdown'], url: ['Página local'], web: ['Navegador'] };
-// Los enlaces del chat a un servidor de este equipo (vista previa en vivo, servidor de desarrollo) se abren en el panel
-const LOCAL_URL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i;
+// (los enlaces del chat a un servidor de este equipo se abren en el panel: LOCAL_URL, en pure.js)
 // Lo que se ve como página (docview.mjs lo convierte o lo sirve tal cual) y lo que no es texto
-const VIEW_EXT = /\.(docx|xlsx|xlsm|xls|ods|csv|tsv|pptx|pdf|html?|svg|md|markdown|png|jpe?g|gif|webp)$/i;
-const NOT_TEXT = /\.(docx|xlsx|xlsm|xls|ods|pptx|pdf|png|jpe?g|gif|webp|bmp|ico|zip|7z|rar|gz|tgz|tar|exe|dll|so|dylib|bin|woff2?|ttf|otf|eot|mp[34]|wav|ogg|webm|mov|avi|sqlite|db|pyc|class|jar)$/i;
+const VIEW_EXT = /\.(docx|xlsx|xlsm|xls|ods|csv|tsv|pptx|pdf|html?|svg|md|markdown|png|jpe?g|gif|webp|avif|bmp|ico|mp4|m4v|mov|webm|ogv|mp3|wav|og[ga]|opus|m4a|aac|flac)$/i;
+const MEDIA_EXT = /\.(mp4|m4v|mov|webm|ogv|mp3|wav|og[ga]|opus|m4a|aac|flac)$/i;
+const NOT_TEXT = /\.(docx|xlsx|xlsm|xls|ods|pptx|pdf|png|jpe?g|gif|webp|avif|bmp|ico|zip|7z|rar|gz|tgz|tar|exe|dll|so|dylib|bin|woff2?|ttf|otf|eot|mp[34]|m4[av]|wav|og[gav]|opus|aac|flac|webm|mov|avi|mkv|sqlite|db|pyc|class|jar)$/i;
 // Lo que Claude crea o cambia y se abre solo (el código y el Markdown, no: en un proyecto serían muchos)
-const AUTO_DOC = /\.(docx|xlsx|xlsm|xls|ods|csv|tsv|pptx|pdf|html?|svg|png|jpe?g|gif|webp)$/i;
+const AUTO_DOC = /\.(docx|xlsx|xlsm|xls|ods|csv|tsv|pptx|pdf|html?|svg|png|jpe?g|gif|webp|avif|bmp|mp4|m4v|mov|webm|ogv|mp3|wav|og[ga]|opus|m4a|aac|flac)$/i;
 const MAX_ITEMS = 12;
 const TAB_NAMES = { view: 'Vista', code: 'Código', diff: 'Cambios' };
 const sameFile = (a, b) => (IS_WIN ? String(a).toLowerCase() === String(b).toLowerCase() : a === b);
@@ -334,6 +334,10 @@ function panelOf(convId) {
 function fileItem(file, tab, line) {
   return { kind: 'file', path: file, text: file, title: baseName(file), key: fileKey(file), tab, line };
 }
+const urlItem = (url) => ({ kind: 'url', text: url, title: new URL(url).host, key: `u:${new URL(url).origin}` });
+// Con cambios sin guardar: en el editor (dirty) o en la propia vista, que lo avisa (viewDirty: Word, Excel y PDF se editan en ella)
+const isDirty = (it) => !!(it.dirty || it.viewDirty);
+const repaintItem = (it) => { if (it.convId === shownConv) { renderArtTabs(); if (it === artifact) renderHead(); } };
 // Qué pestañas tiene (Vista, Código, Cambios)
 const changedIn = (it) => state.convs.get(it.convId)?.files?.find((f) => sameFile(f.path, it.path));
 function tabsOf(it) {
@@ -349,37 +353,89 @@ function openItem(convId, it, { focus = true, auto = false } = {}) {
   const p = panelOf(convId);
   let cur = p.items.find((x) => x.key === it.key);
   if (cur) {
-    if (it.kind === 'url' && cur.text !== it.text) { cur.text = it.text; cur.panes?.view?.remove(); delete cur.panes?.view; }
+    if (it.kind === 'url') goLocal(cur, it.text);
+    if (it.kind === 'file' && it.hash) { cur.hash = it.hash; cur.wv?.isConnected && cur.wv.executeJavaScript(`location.hash = ${JSON.stringify(it.hash)}`).catch(() => {}); }
     if (it.tab) cur.tab = it.tab;
     if (it.line) cur.line = it.line;
   } else {
-    cur = { ...it, id: ++itemSeq, convId, auto };
+    cur = { ...it, id: ++itemSeq, convId, auto, seenAt: Date.now() };
     p.items.splice(p.active ? p.items.indexOf(p.active) + 1 : p.items.length, 0, cur);
-    trimItems(p);
+    trimItems(p, cur);
   }
   if (!auto) { cur.auto = false; p.hidden = false; }
   if (focus || !p.active) { p.active = cur; cur.unseen = false; } else cur.unseen = true;
   p.empty = false;
-  if (convId === state.activeId) showPanel(convId);
+  if (convId === state.activeId) showPanel(convId); else keepPanel(convId);
   return cur;
 }
 // Abrir un archivo a mano: Claude se entera (como al abrirlo en un editor conectado)
 function openFile(file, opts = {}, convId = state.activeId) {
-  const it = openItem(convId, fileItem(file, opts.tab, opts.line));
+  const it = openItem(convId, { ...fileItem(file, opts.tab, opts.line), hash: opts.hash });
   api.noteOpened(convId, [file], true).catch(() => {});
   return it;
 }
-// Como mucho MAX_ITEMS: fuera las que hace más que no se ven (nunca la activa ni una con cambios sin guardar)
-function trimItems(p) {
-  while (p.items.length > MAX_ITEMS) {
-    const old = p.items.filter((x) => x !== p.active && !x.dirty).sort((a, b) => (a.seenAt || 0) - (b.seenAt || 0))[0];
-    if (!old) return;
+// Como mucho MAX_ITEMS: fuera las que hace más que no se ven (trimVictim, en pure.js)
+function trimItems(p, keep) {
+  for (let old; (old = trimVictim(p.items, { max: MAX_ITEMS, active: p.active, keep, dirty: isDirty }));) {
     p.items.splice(p.items.indexOf(old), 1);
     disposeItem(old);
   }
 }
+// Lo abierto en cada panel, para que vuelva al reiniciar y se vaya con su pestaña a otra ventana (main.mjs lo
+// guarda con ella). Los artefactos del chat no: están en la conversación
+function panelState(p) {
+  const items = p.items.filter((x) => ['file', 'url', 'web', 'conv'].includes(x.kind));
+  if (!items.length) return null;
+  return {
+    items: items.map((x) => ({ kind: x.kind, path: x.path, text: x.kind === 'url' || x.kind === 'web' ? x.text : undefined, title: x.title, tab: x.tab, zoom: x.zoom, vw: x.vw, auto: !!x.auto })),
+    active: Math.max(0, items.indexOf(p.active)), hidden: p.hidden, wide: p.wide,
+  };
+}
+const panelTimers = new Map(); // convId -> temporizador
+function keepPanel(convId, now = false) {
+  if (!convId || isPicker(convId)) return;
+  clearTimeout(panelTimers.get(convId));
+  const save = () => {
+    panelTimers.delete(convId);
+    const p = panels.get(convId);
+    if (!p || !state.convs.has(convId)) return;
+    const st = panelState(p);
+    const key = JSON.stringify(st);
+    if (key === (p.kept ?? 'null')) return;
+    p.kept = key;
+    api.savePanel(convId, st);
+  };
+  if (now) save(); else panelTimers.set(convId, setTimeout(save, 400));
+}
+function restorePanel(convId, saved) {
+  if (!saved?.items?.length || !state.convs.has(convId) || panels.get(convId)?.items.length) return;
+  const p = panelOf(convId);
+  for (const s of saved.items) {
+    let it = null;
+    if (s.kind === 'file' && s.path) it = fileItem(s.path, s.tab);
+    else if (s.kind === 'url' && LOCAL_URL.test(s.text || '')) it = { ...urlItem(s.text), title: s.title || s.text };
+    else if (s.kind === 'web') it = { ...webItem(s.text), title: s.title || ART.web[0] };
+    else if (s.kind === 'conv') it = { kind: 'conv', text: '', title: s.title || ART.conv[0], key: 'conv', tab: s.tab };
+    if (it) p.items.push({ ...it, id: ++itemSeq, convId, auto: !!s.auto, zoom: s.zoom, vw: s.vw });
+  }
+  p.active = p.items[saved.active] || p.items[0] || null;
+  p.hidden = !!saved.hidden;
+  p.wide = !!saved.wide;
+  p.kept = JSON.stringify(panelState(p));
+}
+// Cerrar o mover una pestaña del chat con documentos sin guardar en su panel: hay que pedirlo dos veces
+function panelFree(convId, what = 'cerrarla') {
+  const p = panels.get(convId);
+  const bad = p?.items.filter(isDirty) || [];
+  if (!bad.length || Date.now() - (p.discardArmed || 0) < 6000) return true;
+  p.discardArmed = Date.now();
+  toast(`${bad.length === 1 ? `«${bad[0].title}» tiene` : `${bad.length} documentos del panel tienen`} cambios sin guardar: repítelo para ${what} y descartarlos`);
+  return false;
+}
 function disposeItem(it) {
   it.closed = true;
+  clearTimeout(it.retryTimer);
+  it.fit?.disconnect();
   for (const k of ['diffEd', 'ed', 'codeEd', 'model', 'baseModel', 'codeModel']) { try { it[k]?.dispose(); } catch {} it[k] = null; }
   it.body?.remove(); // con su <webview> y su proceso
   it.body = null;
@@ -389,6 +445,7 @@ function showPanel(convId = state.activeId) {
   if (shownConv && shownConv !== convId) for (const x of panels.get(shownConv)?.items || []) if (x.body) x.body.hidden = true;
   shownConv = convId;
   const p = panels.get(convId);
+  keepPanel(convId);
   const visible = !!p && !p.hidden && (p.items.length > 0 || p.empty);
   artEl.hidden = !visible;
   artEl.classList.toggle('wide', visible && p.wide);
@@ -420,9 +477,26 @@ function dropArtifact(convId) {
   if (shownConv === convId) showPanel(null);
 }
 // Claude la abre con la herramienta vista_previa (también con su pestaña en segundo plano: la verá al volver)
-api.onArtUrl(({ convId, url }) => {
-  if (!state.convs.has(convId)) return;
-  openItem(convId, { kind: 'url', text: url, title: new URL(url).host, key: `u:${new URL(url).origin}` });
+api.onArtUrl(({ convId, url }) => { if (state.convs.has(convId)) openArtifactUrl(url, convId); });
+api.onArtFile(({ convId, file }) => { if (state.convs.has(convId)) openFile(file, { tab: VIEW_EXT.test(file) ? 'view' : undefined }, convId); });
+// La pestaña del panel dueña de un <webview>
+function itemOfGuest(wcId) {
+  for (const p of panels.values()) for (const it of p.items) {
+    try { if (it.wv?.getWebContentsId() === wcId) return it; } catch {}
+  }
+  return null;
+}
+// Un enlace de un documento a otro archivo: en otra pestaña del panel
+api.onPreviewOpen(({ wcId, file, hash }) => {
+  const from = itemOfGuest(wcId);
+  if (from) openFile(file, { hash, tab: VIEW_EXT.test(file) ? 'view' : undefined }, from.convId);
+});
+// Los atajos de la app con el foco dentro de un documento: como si se pulsaran aquí (Ctrl+W cierra el documento)
+api.onArtKey(({ wcId, ...k }) => {
+  const it = itemOfGuest(wcId);
+  if (!it || it !== artifact) return;
+  if (k.key.toLowerCase() === 'w' && !k.shiftKey) { closeItem(it); return; }
+  document.dispatchEvent(new KeyboardEvent('keydown', { ...k, bubbles: true, cancelable: true }));
 });
 function openArtifactFrom(box) {
   const kind = box.dataset.kind;
@@ -518,7 +592,7 @@ function refreshArtVersions(convId) {
   }, 700);
 }
 function openArtifactUrl(url, convId = state.activeId) {
-  openItem(convId, { kind: 'url', text: url, title: new URL(url).host, key: `u:${new URL(url).origin}` });
+  openItem(convId, urlItem(localUrl(url)));
 }
 // Desde la ruta de una herramienta del chat: lo cambiado, en Cambios (si hay copia de antes); lo leído, en su línea
 function openToolFile(file, tab, line) {
@@ -554,7 +628,7 @@ function autoPreview(c) {
     if (p.hidden) { p.unseen.add(key); continue; }
     const open = p.items.find((x) => x.key === key);
     if (open) { if (open !== p.active) open.unseen = true; continue; } // ya abierto: lo recarga su vigilancia
-    const steal = !p.active || (p.active.auto && !p.active.dirty);
+    const steal = !p.active || (p.active.auto && !isDirty(p.active));
     openItem(c.id, fileItem(f.path), { focus: steal, auto: true });
   }
   if (c.id === state.activeId) { renderArtTabs(); renderDocsButton(); }
@@ -572,14 +646,31 @@ function syncWatch() {
   watching = key;
   api.previewWatch(list.slice(0, 30));
 }
-api.onPreviewChanged((file) => {
+api.onPreviewChanged(({ file, gone }) => {
   for (const p of panels.values()) {
     for (const it of p.items) {
       if (it.kind !== 'file' || !sameFile(it.path, file)) continue;
+      if (gone) { // borrado o movido: se sigue viendo lo último, avisando (y se puede volver a guardar)
+        it.gone = true;
+        it.conflict = !!it.model;
+        setArtStatus(it, 'El archivo ya no existe', 'err');
+        continue;
+      }
+      if (it.gone) { it.gone = false; it.conflict = false; setArtStatus(it, null); }
       if (it === artifact) refreshItem(it); else it.stale = true;
     }
   }
 });
+// Volver a intentarlo con un archivo que no se encontraba
+function refill(it) {
+  it.missing = false;
+  for (const k of Object.keys(it.panes || {})) {
+    if (k !== 'view' && it.model) continue; // el editor ya abierto se queda como está
+    it.panes[k].remove();
+    delete it.panes[k];
+  }
+  if (it === artifact) renderBody(it);
+}
 
 // ----- Contenido de cada pestaña: un panel por vista (Vista, Código, Cambios), que se conserva al cambiar -----
 function renderBody(it) {
@@ -592,7 +683,7 @@ function renderBody(it) {
   const tabs = tabsOf(it);
   if (!tabs.includes(it.tab)) it.tab = tabs[0];
   const tab = it.tab;
-  it.body.className = `artifact-body is-${tab === 'view' ? (it.kind === 'web' ? 'web' : it.kind === 'url' || it.kind === 'html' || it.kind === 'file' ? 'html' : it.kind === 'conv' ? 'markdown' : it.kind) : tab}`;
+  it.body.className = `artifact-body is-${tab === 'view' ? (it.kind === 'web' || it.kind === 'url' ? 'web' : it.kind === 'html' || it.kind === 'file' ? 'html' : it.kind === 'conv' ? 'markdown' : it.kind) : tab}`;
   if (!it.panes[tab]) {
     const pane = document.createElement('div');
     pane.className = `art-pane pane-${tab}`;
@@ -611,6 +702,65 @@ function renderArtifact() {
   fillPane(it, 'view', it.panes.view);
 }
 const loadingHtml = (text = 'Abriendo…') => `<div class="art-loading"><span class="art-spin"></span>${esc(text)}</div>`;
+// Un documento o una página del panel, en su propio proceso y aislado (preview.mjs dice qué puede hacer)
+function previewView(it, src) {
+  const wv = document.createElement('webview');
+  wv.setAttribute('partition', 'vista-previa');
+  wv.setAttribute('allowpopups', ''); // las ventanas nuevas las reparte preview.mjs: aquí, en el panel o en el navegador
+  wv.setAttribute('src', src);
+  const page = it.kind === 'url' || it.kind === 'html' || (it.kind === 'file' && /\.html?$/i.test(it.path));
+  wv.addEventListener('console-message', (e) => {
+    const mark = it.kind === 'file' && !page && /^__ca:(sucio|limpio)$/.exec(e.message)?.[1];
+    if (mark) {
+      it.viewDirty = mark === 'sucio';
+      if (it.viewDirty) it.auto = false; // ya es suyo: lo que abra Claude entrará detrás
+      repaintItem(it);
+    } else if (page && e.level === 3) noteError(it, e);
+  });
+  wv.addEventListener('did-start-navigation', (e) => {
+    if (!e.isMainFrame || e.isInPlace || e.isSameDocument) return;
+    if (!it.viewDirty && !it.errors?.length) return;
+    it.viewDirty = false;
+    it.errors = [];
+    repaintItem(it);
+  });
+  it.wv = wv;
+  return wv;
+}
+// Errores de la consola de la página: se cuentan en la cabecera y se pueden pasar a Claude
+let errTimer = null;
+function noteError(it, { message, sourceId, line }) {
+  const at = sourceId && !sourceId.startsWith('data:') ? `${sourceId.replace(/^https?:\/\/[^/]+\/(?:[0-9a-f]{32}\/[0-9a-f]{12}\/)?/, '/').replace(/\?.*$/, '')}${line ? `:${line}` : ''}` : '';
+  const text = String(message).slice(0, 1000);
+  it.errors ||= [];
+  const same = it.errors.find((x) => x.text === text && x.at === at);
+  if (same) same.n++; else if (it.errors.length < 50) it.errors.push({ text, at, n: 1 });
+  if (it === artifact && !errTimer) errTimer = setTimeout(() => { errTimer = null; renderErrors(); }, 200); // una página puede soltar cientos
+}
+const errButton = artHead.querySelector('[data-art="errors"]');
+function renderErrors() {
+  const n = artifact?.tab === 'view' ? artifact.errors?.length || 0 : 0;
+  errButton.hidden = !n;
+  if (n) errButton.innerHTML = `${I.warn}<span>${n}</span>`;
+  errButton.title = n === 1 ? 'Un error en la consola de la página' : `${n} errores en la consola de la página`;
+}
+function openErrors(it) {
+  const list = it.errors || [];
+  const line = (x) => `${x.text}${x.at ? ` (${x.at})` : ''}${x.n > 1 ? ` ×${x.n}` : ''}`;
+  openPopover(errButton, 'Errores de la página', [
+    { value: 'send', title: 'Enviar a Claude', desc: 'Los escribe en el cuadro de texto; lo mandas tú' },
+    { value: 'copy', title: 'Copiar' },
+    { sep: true },
+    ...list.slice(0, 8).map((x) => ({ info: true, title: x.text.split('\n')[0].slice(0, 160), desc: [x.at, x.n > 1 && `${x.n} veces`].filter(Boolean).join(' · ') })),
+    ...(list.length > 8 ? [{ info: true, title: `y ${list.length - 8} más` }] : []),
+  ], (pick) => {
+    const lines = list.slice(0, 20).map(line).join('\n');
+    if (pick.value === 'copy') { navigator.clipboard.writeText(lines); toast('Errores copiados'); return; }
+    const what = it.kind === 'file' ? it.path : it.kind === 'url' ? it.text : `la página «${it.title}»`;
+    const fence = lines.includes('```') ? '````' : '```';
+    putInput(it.convId, `En ${what} salen estos errores en la consola del navegador:\n\n${fence}\n${lines}\n${fence}\n\n`);
+  });
+}
 function fillPane(it, tab, pane) {
   if (tab === 'code') { if (it.kind === 'file') mountEditor(it, pane); else mountReadOnly(it, pane); return; }
   if (tab === 'diff') { mountDiff(it, pane); return; }
@@ -620,36 +770,26 @@ function fillPane(it, tab, pane) {
     // Documento local: lo sirve docview.mjs (convertido si es Word, Excel o PowerPoint)
     pane.innerHTML = loadingHtml();
     api.previewFile(it.path, state.convs.get(it.convId)?.cwd).then((url) => {
-      if (!pane.isConnected && it.closed) return;
-      if (!url) { pane.innerHTML = noteHtml(`No encuentro ${baseName(it.path)}: ¿se ha movido o borrado?`, it.path); return; }
-      const wv = document.createElement('webview');
-      wv.setAttribute('partition', 'vista-previa');
-      wv.setAttribute('src', url);
+      if (it.closed || it.panes?.view !== pane) return;
+      it.missing = !url;
+      if (!url) { pane.innerHTML = noteHtml(`No encuentro ${baseName(it.path)}: ¿se ha movido o borrado?`, null, true); return; }
+      const wv = previewView(it, url + (it.hash || ''));
       wv.addEventListener('dom-ready', () => applyArtZoom(it));
-      it.wv = wv;
       pane.replaceChildren(wv);
-    }).catch(() => { pane.innerHTML = noteHtml(`No se ha podido abrir ${baseName(it.path)}`, it.path); });
+    }).catch(() => { it.missing = true; pane.innerHTML = noteHtml(`No se ha podido abrir ${baseName(it.path)}`, it.path, true); });
   } else if (kind === 'url') {
-    // Página viva de un servidor local: se actualiza ella sola; el título, el suyo
-    const wv = document.createElement('webview');
-    wv.setAttribute('partition', 'vista-previa');
-    wv.setAttribute('src', text);
-    wv.addEventListener('page-title-updated', (ev) => {
-      if (!ev.title) return;
-      it.title = ev.title;
-      if (it.convId === shownConv) { renderArtTabs(); if (it === artifact) renderHead(); }
-    });
-    it.wv = wv;
-    pane.replaceChildren(wv);
+    mountLocal(it, pane);
   } else if (kind === 'web') {
     mountBrowser(it, pane);
   } else if (kind === 'html') {
-    const wv = document.createElement('webview');
-    wv.setAttribute('partition', 'vista-previa');
-    wv.setAttribute('src', `data:text/html;charset=utf-8,${encodeURIComponent(text.slice(0, 1500000))}`);
-    wv.addEventListener('dom-ready', () => applyArtZoom(it));
-    it.wv = wv;
-    pane.replaceChildren(wv);
+    // La sirve docview.mjs con un origen propio: sin límite de tamaño y con localStorage
+    pane.innerHTML = loadingHtml();
+    api.previewPage(`${it.convId}:${it.fam || it.key}`, text).then((url) => {
+      if (it.closed || it.panes?.view !== pane) return;
+      const wv = previewView(it, url);
+      wv.addEventListener('dom-ready', () => applyArtZoom(it));
+      pane.replaceChildren(wv);
+    }).catch(() => { pane.innerHTML = noteHtml('No se ha podido abrir la página', null, true); });
   } else if (kind === 'markdown') {
     pane.innerHTML = `<div class="md">${md(text)}</div>`;
   } else {
@@ -664,7 +804,7 @@ function fillPane(it, tab, pane) {
 // Ctrl++/-/0 y, ampliado, arrastrar para moverse. Cada pestaña del panel guarda el suyo; el PDF usa el de pdf.js
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8];
 const isPdf = (it) => it.kind === 'file' && extOf(it.path) === 'pdf';
-const zoomable = (it) => it?.tab === 'view' && (it.kind === 'file' || it.kind === 'html' || ((it.kind === 'svg' || it.kind === 'mermaid') && !!it.img));
+const zoomable = (it) => it?.tab === 'view' && ((it.kind === 'file' && !MEDIA_EXT.test(it.path)) || it.kind === 'html' || ((it.kind === 'svg' || it.kind === 'mermaid') && !!it.img));
 // En la página: CSS zoom (por documento; el de Chromium se reparte entre las del mismo origen), manteniendo
 // el centro a la vista. En una imagen suelta, solo la imagen (100 % = ajustada al panel, como la abre Chromium)
 const guestZoom = (z) => `(() => {
@@ -710,6 +850,7 @@ function applyArtZoom(it, at) {
     }
   }
   if (it === artifact) renderZoom();
+  keepPanel(it.convId);
 }
 function artZoomBy(it, step, at) {
   if (isPdf(it)) { it.wv?.executeJavaScript(`window.__zoom?.(${step})`).catch(() => {}); return; }
@@ -731,11 +872,8 @@ function renderZoom() {
 const zoomHere = (el) => (el?.closest?.('#artifact .pane-view, #artifact .art-zoom') && zoomable(artifact) ? artifact : null);
 // Dentro de la página (webview), Ctrl + rueda y Ctrl++/-/0 los avisa main.mjs
 api.onArtZoom(({ wcId, step }) => {
-  for (const p of panels.values()) for (const it of p.items) {
-    let id = 0;
-    try { id = it.wv?.getWebContentsId(); } catch {}
-    if (id === wcId) { if (zoomable(it)) artZoomBy(it, step); return; }
-  }
+  const it = itemOfGuest(wcId);
+  if (it && zoomable(it)) artZoomBy(it, step);
 });
 // Ampliada una imagen o diagrama, se arrastra para moverse por ella
 artEl.addEventListener('pointerdown', (e) => {
@@ -749,6 +887,128 @@ artEl.addEventListener('pointerdown', (e) => {
   addEventListener('pointermove', move);
   addEventListener('pointerup', up);
 });
+// ----- Páginas de un servidor de este equipo: dirección, recargar, ancho de móvil… y, si no contesta, se
+// vuelve a intentar sola hasta que arranque -----
+const WIDTHS = [
+  [0, 'Al ancho del panel', '<path d="M3 6v8M17 6v8M6 10h8M8 8l-2 2 2 2M12 8l2 2-2 2"/>'],
+  [390, 'Móvil (390 px)', '<rect x="6.5" y="3" width="7" height="14" rx="1.6"/><path d="M9.2 14.8h1.6"/>'],
+  [820, 'Tableta (820 px)', '<rect x="4" y="3" width="12" height="14" rx="1.6"/><path d="M9 14.8h2"/>'],
+  [1280, 'Escritorio (1280 px)', '<rect x="2.5" y="4" width="15" height="9.5" rx="1.4"/><path d="M7 16.5h6"/>'],
+];
+function mountLocal(it, pane) {
+  pane.innerHTML = `<form class="web-bar"><button type="button" class="icon-btn xs" data-web="back" title="Atrás" disabled>‹</button><button type="button" class="icon-btn xs" data-web="fwd" title="Adelante" disabled>›</button>`
+    + `<button type="button" class="icon-btn xs" data-web="reload" title="Recargar">↻</button><input class="web-url" spellcheck="false" autocomplete="off" aria-label="Dirección">`
+    + `<span class="web-sizes" role="group" aria-label="Ancho de la página">${WIDTHS.map(([w, name, d]) => `<button type="button" data-vw="${w}" title="${name}" aria-label="${name}"><svg viewBox="0 0 20 20">${d}</svg></button>`).join('')}</span></form>`
+    + `<div class="web-view"><div class="web-down" hidden><p class="web-down-t"></p><p class="sub"></p><button type="button" class="btn" data-art="retry">Reintentar</button></div></div>`;
+  const url = pane.querySelector('.web-url');
+  const box = pane.querySelector('.web-view');
+  const wv = previewView(it, it.text);
+  url.value = it.text;
+  it.down = null;
+  const at = (u) => {
+    if (!LOCAL_URL.test(u)) return; // (chrome-error://… mientras no contesta)
+    it.text = u;
+    if (document.activeElement !== url) url.value = u;
+    try { pane.querySelector('[data-web="back"]').disabled = !wv.canGoBack(); pane.querySelector('[data-web="fwd"]').disabled = !wv.canGoForward(); } catch {}
+    if (it === artifact) renderHead();
+    keepPanel(it.convId);
+  };
+  wv.addEventListener('did-navigate', (e) => { it.down = null; showDown(it); at(e.url); });
+  wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) at(e.url); });
+  wv.addEventListener('page-title-updated', (e) => {
+    if (!e.title || it.down) return;
+    it.title = e.title;
+    repaintItem(it);
+    keepPanel(it.convId);
+  });
+  wv.addEventListener('did-start-loading', () => pane.classList.add('loading'));
+  wv.addEventListener('did-stop-loading', () => pane.classList.remove('loading'));
+  wv.addEventListener('did-fail-load', (e) => {
+    if (!e.isMainFrame || e.errorCode === -3 || it.closed) return; // -3: se ha ido a otra antes de acabar
+    const to = LOCAL_URL.test(e.validatedURL) ? e.validatedURL : it.text;
+    it.down = { url: to, code: e.errorDescription, n: (it.down?.n || 0) + 1 };
+    it.text = to;
+    it.errors = [];
+    showDown(it);
+    if (it === artifact) renderHead();
+  });
+  pane.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const s = url.value.trim();
+    if (!s) return;
+    let to = s;
+    if (/^[/?#]/.test(s)) { try { to = new URL(s, it.text).href; } catch { return; } } // «/ruta», en el mismo servidor
+    else if (!/^https?:/i.test(s) && LOCAL_URL.test(`http://${s}`)) to = `http://${s}`;
+    url.blur();
+    if (LOCAL_URL.test(to)) goLocal(it, localUrl(to), true);
+    else { url.value = it.text; openBrowser(it.convId, webTarget(s)); } // una de internet, en el navegador integrado
+  });
+  url.addEventListener('focus', () => url.select());
+  url.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); url.value = it.text; url.blur(); } });
+  pane.querySelector('.web-bar').addEventListener('click', (e) => {
+    const size = e.target.closest('[data-vw]');
+    if (size) { it.vw = Number(size.dataset.vw); fitLocal(it); keepPanel(it.convId); return; }
+    const b = e.target.closest('[data-web]');
+    if (!b) return;
+    try {
+      if (b.dataset.web === 'back') wv.goBack();
+      else if (b.dataset.web === 'fwd') wv.goForward();
+      else if (it.down) retryLocal(it);
+      else wv.reloadIgnoringCache();
+    } catch {}
+  });
+  box.prepend(wv);
+  it.fit?.disconnect();
+  it.fit = new ResizeObserver(() => fitLocal(it));
+  it.fit.observe(box);
+  fitLocal(it);
+}
+// A otra dirección del mismo servidor (o, si no contestaba, a probar otra vez)
+function goLocal(it, url, force = false) {
+  if (!force && !it.down && it.text === url) return;
+  it.text = url;
+  if (!it.wv?.isConnected) return; // aún sin montar: ya irá a ella
+  const bar = it.panes?.view?.querySelector('.web-url');
+  if (bar) bar.value = url;
+  try { it.wv.loadURL(url).catch(() => {}); } catch { it.wv.setAttribute('src', url); }
+}
+function retryLocal(it) {
+  clearTimeout(it.retryTimer);
+  if (it.down && !it.closed) goLocal(it, it.down.url, true);
+}
+function showDown(it) {
+  clearTimeout(it.retryTimer);
+  const el = it.panes?.view?.querySelector('.web-down');
+  if (!el) return;
+  el.hidden = !it.down;
+  if (!it.down) return;
+  const waiting = /CONNECTION|TIMED_OUT|EMPTY_RESPONSE|ADDRESS/.test(it.down.code);
+  let host = it.down.url;
+  try { host = new URL(it.down.url).host; } catch {}
+  el.querySelector('.web-down-t').textContent = waiting ? `${host} no contesta` : `No se ha podido abrir ${host}`;
+  el.querySelector('.sub').textContent = waiting ? 'El servidor está parado o arrancando. En cuanto conteste, la página aparecerá sola.' : it.down.code;
+  if (!waiting) return;
+  // Cada vez más espaciado (de 1 a 10 s) y solo mientras se está mirando
+  const wait = Math.min(10000, 1000 * 1.5 ** Math.min(it.down.n - 1, 8));
+  const again = () => {
+    if (it.closed || !it.down) return;
+    if (it !== artifact || document.hidden) it.retryTimer = setTimeout(again, 3000); else retryLocal(it);
+  };
+  it.retryTimer = setTimeout(again, wait);
+}
+// El ancho elegido: si no cabe en el panel, la página se ve reducida (ella sigue creyendo que mide eso)
+function fitLocal(it) {
+  const pane = it.panes?.view;
+  const box = pane?.querySelector('.web-view');
+  if (!box || !it.wv) return;
+  for (const b of pane.querySelectorAll('[data-vw]')) b.classList.toggle('on', Number(b.dataset.vw) === (it.vw || 0));
+  box.classList.toggle('framed', !!it.vw);
+  const { clientWidth: w, clientHeight: h } = box;
+  if (!it.vw) { it.wv.style.cssText = ''; return; }
+  if (!w || !h) return;
+  const s = Math.min(1, w / it.vw);
+  it.wv.style.cssText = `inset:auto;top:0;left:${Math.round((w - it.vw * s) / 2)}px;width:${it.vw}px;height:${Math.ceil(h / s)}px;transform-origin:0 0;transform:scale(${s})`;
+}
 // ----- Navegador integrado (browser.mjs): cualquier web, con su sesión propia; Claude lo maneja con navegador_* -----
 const webItem = (url) => ({ kind: 'web', text: url || 'about:blank', title: ART.web[0], key: 'web', tab: 'view' });
 function openBrowser(convId = state.activeId, url) {
@@ -819,7 +1079,7 @@ function mountBrowser(it, pane) {
   else url.value = it.text;
 }
 api.onBrowserOpen(({ convId, url }) => { if (state.convs.has(convId)) openBrowser(convId, url); });
-const noteHtml = (text, file) => `<div class="art-note"><p>${esc(text)}</p>${file ? `<button type="button" class="btn" data-art="window">Abrir con su aplicación</button>` : ''}</div>`;
+const noteHtml = (text, file, retry) => `<div class="art-note"><p>${esc(text)}</p>${retry ? '<button type="button" class="btn" data-art="retry">Reintentar</button>' : ''}${file ? '<button type="button" class="btn" data-art="window">Abrir con su aplicación</button>' : ''}</div>`;
 // La conversación en el panel: si se estaba al final, sigue al final mientras Claude escribe
 function renderConvPane(it, pane) {
   const c = state.convs.get(it.convId);
@@ -874,7 +1134,8 @@ async function mountEditor(it, pane) {
   const err = await loadModel(it);
   if (it.closed || !pane.isConnected) return;
   if (err) {
-    pane.innerHTML = noteHtml(err.error || 'No se ha podido abrir', err.binary || err.big ? it.path : null);
+    it.missing = !err.binary && !err.big;
+    pane.innerHTML = noteHtml(err.error || 'No se ha podido abrir', err.binary || err.big ? it.path : null, it.missing);
     return;
   }
   pane.replaceChildren();
@@ -993,6 +1254,7 @@ function setArtStatus(it, text, kind = '', ms = 0) {
 async function refreshItem(it) {
   it.stale = false;
   if (it.kind !== 'file') return;
+  if (it.missing) { refill(it); return; }
   if (it.model) {
     const r = await api.previewReadText(it.path).catch(() => null);
     if (it.closed || !it.model || !r || r.error || r.ver === it.ver) { /* nada */ } else if (r.text === it.model.getValue()) it.ver = r.ver;
@@ -1025,11 +1287,19 @@ const SCROLLER = "(document.querySelector('.grid') || document.scrollingElement)
 async function reloadWebview(it) {
   const wv = it.wv;
   if (it.kind !== 'file' || !wv?.isConnected) return;
-  // Con cambios sin guardar en la vista, no se pisan (avisa ella); lo recién guardado desde ella ya se ve
-  let ed = '';
-  try { ed = await wv.executeJavaScript('window.__editor?.estado?.() || ""'); } catch {}
-  if (ed === 'sucio') { wv.executeJavaScript('window.__editor.fuera()').catch(() => {}); return; }
-  if (ed === 'guardado') return;
+  // Con cambios sin guardar en la vista, no se pisan (avisa ella); lo que ha guardado ella misma ya se ve
+  let ed = null;
+  for (let i = 0; i < 20; i++) {
+    ed = null;
+    try { ed = await wv.executeJavaScript('window.__editor ? [window.__editor.estado(), window.__editor.ver()] : null'); } catch {}
+    if (ed?.[0] !== 'guardando') break;
+    await api.wait(400);
+  }
+  if (it.closed || it.wv !== wv) return;
+  if (ed) {
+    if (Number(ed[1]) === await api.previewVersion(it.path).catch(() => null)) return;
+    if (ed[0] === 'sucio') { wv.executeJavaScript('window.__editor.fuera()').catch(() => {}); return; }
+  }
   let pos = null;
   try { pos = await wv.executeJavaScript(`(() => { const g = ${SCROLLER}; return g ? [g.scrollLeft, g.scrollTop] : null; })()`); } catch {}
   if (Array.isArray(pos)) {
@@ -1038,12 +1308,12 @@ async function reloadWebview(it) {
       wv.executeJavaScript(`(() => { const g = ${SCROLLER}; if (g) { g.scrollLeft = ${x}; g.scrollTop = ${y}; } })()`).catch(() => {});
     }, { once: true });
   }
-  wv.reloadIgnoringCache();
+  try { wv.reloadIgnoringCache(); } catch {} // (aún cargando: ya lee lo último)
 }
 // Cambios sin guardar: en el editor o en la vista (Word, Excel, PDF se editan en ella)
 async function artDirty(it = artifact) {
   if (!it) return false;
-  if (it.dirty) return true;
+  if (isDirty(it)) return true;
   if (!it.wv?.isConnected || it.kind !== 'file') return false;
   try { return (await it.wv.executeJavaScript('window.__editor?.estado?.() || ""')) === 'sucio'; } catch { return false; }
 }
@@ -1101,7 +1371,7 @@ async function togglePanel() {
 // ----- Pestañas del panel -----
 const EXT_KIND = [
   [/^(docx?|odt|rtf|md|markdown|txt|pdf)$/, 'doc'], [/^(xlsx|xlsm|xls|ods|csv|tsv)$/, 'sheet'], [/^(pptx?|odp)$/, 'slide'],
-  [/^(html?|css|scss|less|svg|vue|svelte)$/, 'web'], [/^(png|jpe?g|gif|webp|bmp|ico)$/, 'img'], [/^(json|ya?ml|toml|ini|xml|env|lock|conf|cfg)$/, 'data'],
+  [/^(html?|css|scss|less|svg|vue|svelte)$/, 'web'], [/^(png|jpe?g|gif|webp|avif|bmp|ico|mp[34]|m4[av]|mov|webm|og[gav]|wav|opus|aac|flac)$/, 'img'], [/^(json|ya?ml|toml|ini|xml|env|lock|conf|cfg)$/, 'data'],
 ];
 const extOf = (f) => /\.([^.\\/]+)$/.exec(f)?.[1].toLowerCase() || '';
 function tabIcon(it) {
@@ -1114,7 +1384,7 @@ function tabIcon(it) {
 }
 function renderArtTabs() {
   const p = panels.get(shownConv);
-  artStrip.innerHTML = (p?.items || []).map((it) => `<div class="art-tab${it === artifact ? ' on' : ''}${it.unseen ? ' unseen' : ''}${it.dirty ? ' dirty' : ''}${it.auto ? ' auto' : ''}" data-id="${it.id}" role="tab" aria-selected="${it === artifact}" title="${esc(it.kind === 'file' ? it.path : it.title)}">`
+  artStrip.innerHTML = (p?.items || []).map((it) => `<div class="art-tab${it === artifact ? ' on' : ''}${it.unseen ? ' unseen' : ''}${isDirty(it) ? ' dirty' : ''}${it.auto ? ' auto' : ''}" data-id="${it.id}" role="tab" aria-selected="${it === artifact}" title="${esc(it.kind === 'file' ? it.path : it.title)}">`
     + `${tabIcon(it)}<span class="art-tab-name">${esc(it.title)}</span>`
     + `<button type="button" class="art-tab-x" data-x tabindex="-1" title="Cerrar">${I.x}</button></div>`).join('');
   artStrip.querySelector('.art-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -1174,6 +1444,7 @@ function renderHead() {
   artHead.querySelector('[data-art="folder"]').hidden = !file;
   artHead.querySelector('[data-art="copy"]').title = it.kind === 'url' || it.kind === 'web' ? 'Copiar la dirección' : file ? 'Copiar la ruta' : 'Copiar';
   artEl.querySelector('[data-art="wide"]').title = artEl.classList.contains('wide') ? 'Volver al chat' : 'Ampliar sobre el chat';
+  renderErrors();
   renderZoom();
 }
 artEl.addEventListener('click', async (e) => {
@@ -1189,6 +1460,7 @@ artEl.addEventListener('click', async (e) => {
     p.wide = !p.wide;
     artEl.classList.toggle('wide', p.wide);
     btn.title = p.wide ? 'Volver al chat' : 'Ampliar sobre el chat';
+    keepPanel(shownConv);
     return;
   }
   if (!it) return;
@@ -1199,7 +1471,9 @@ artEl.addEventListener('click', async (e) => {
     if (k >= 0 && next != null) showArtVersion(it, next);
     return;
   }
-  if (a === 'view' || a === 'code' || a === 'diff') { if (it.tab !== a) { it.tab = a; renderBody(it); renderHead(); } }
+  if (a === 'errors') { openErrors(it); return; }
+  if (a === 'retry') { if (it.down) retryLocal(it); else refill(it); return; }
+  if (a === 'view' || a === 'code' || a === 'diff') { if (it.tab !== a) { it.tab = a; renderBody(it); renderHead(); keepPanel(it.convId); } }
   else if (a === 'window') { if (it.kind === 'file') api.openPath(it.path); else if (it.kind === 'url' || it.kind === 'web') window.open(it.text); else api.previewHtml(it.text); } // window.open → navegador
   else if (a === 'folder') api.showInFolder(it.path);
   else if (a === 'copy') { navigator.clipboard.writeText(it.text); flashCopied(btn); }
@@ -1721,8 +1995,8 @@ function activateTab(id) {
 
 // moved: la pestaña se ha ido a otra ventana; su sesión sigue abierta
 async function closeTab(id, { moved } = {}) {
+  if (!state.tabs.includes(id) || (!moved && !panelFree(id))) return;
   const idx = state.tabs.indexOf(id);
-  if (idx < 0) return;
   state.tabs.splice(idx, 1);
   state.unread.delete(id);
   state.drafts.delete(id);
@@ -1901,6 +2175,8 @@ tabsEl.addEventListener('dragend', async () => {
   dragOver = null;
   $('#split-zone').hidden = true;
   if (side) return moveToHalf(id);
+  if (!panelFree(id, 'moverla')) return;
+  keepPanel(id, true);
   // Una pestaña nueva sin usar no tiene sesión: la otra ventana abre la suya
   if (await api.dropTab(isPicker(id) ? null : id, { alone, over, draft: draftOf(id) }) === 'moved') closeTab(id, { moved: true });
 });
@@ -1926,9 +2202,10 @@ window.addEventListener('drop', (e) => {
 });
 
 // Pestaña que llega de otra ventana: se coloca donde se soltó
-api.onTakeTab(({ conv, x, draft }) => {
+api.onTakeTab(({ conv, x, draft, panel }) => {
   if (state.convs.has(conv.id)) return activateTab(conv.id);
   state.convs.set(conv.id, conv);
+  restorePanel(conv.id, panel);
   if (draft) state.drafts.set(conv.id, draft);
   let at = state.tabs.length;
   if (x != null) {
@@ -6339,6 +6616,8 @@ projDialog.addEventListener('close', () => focusInput());
 // id: pestaña que se pasa a la ventana nueva; sin él, la nueva empieza con el selector de presets.
 async function splitWindow(anchor, id = null) {
   const moving = id && !isPicker(id) ? id : null;
+  if (moving && !panelFree(moving, 'moverla')) return undefined;
+  if (moving) keepPanel(moving, true);
   const go = async (account) => {
     try {
       if (await api.splitWindow({ id: moving, account, draft: draftOf(moving) }) === 'moved') closeTab(moving, { moved: true });
@@ -6372,12 +6651,14 @@ function draftOf(id) {
 }
 // A la otra mitad (con la misma cuenta, sin preguntar); si la ventana no está partida, la parte
 async function moveToHalf(id) {
-  if (!id || isPicker(id)) return;
+  if (!id || isPicker(id) || !panelFree(id, 'moverla')) return;
+  keepPanel(id, true);
   try {
     if (await api.splitWindow({ id, draft: draftOf(id) }) === 'moved') closeTab(id, { moved: true });
   } catch (err) { toast(errText(err), 'err'); }
 }
 api.onJoin(async () => {
+  if (!state.tabs.map((id) => panelFree(id, 'juntar las dos mitades')).every(Boolean)) return;
   for (const id of state.tabs.filter((t) => !isPicker(t))) await moveToHalf(id);
   api.closeWindow();
 });
@@ -6413,11 +6694,14 @@ api.onUpdateReady(({ busy, names = [], text }) => {
     ? `Hay una pestaña respondiendo${which}: si reinicias ahora, se interrumpe y la retomas al volver.`
     : `Hay ${busy} pestañas respondiendo${which}: si reinicias ahora, se interrumpen y las retomas al volver.`;
   $('#upd-idle').hidden = !busy;
+  const unsaved = [...panels.values()].flatMap((p) => p.items.filter(isDirty));
+  $('#upd-docs').hidden = !unsaved.length;
+  $('#upd-docs').textContent = `En el panel hay cambios sin guardar que se perderían: ${unsaved.map((x) => x.title).join(', ')}.`;
   if (!updDialog.open) updDialog.showModal();
   $(busy ? '#upd-idle' : '#upd-now').focus();
 });
 $('#upd-later').onclick = () => updDialog.close();
-$('#upd-now').onclick = () => { updDialog.close(); api.restartApp(); };
+$('#upd-now').onclick = () => { updDialog.close(); for (const id of panels.keys()) keepPanel(id, true); api.restartApp(); };
 $('#upd-idle').onclick = () => {
   updDialog.close();
   api.restartApp({ whenIdle: true });
@@ -6589,6 +6873,7 @@ new ResizeObserver(() => renderTimeline()).observe($('#stage'));
     state.tabs.push(c.id);
   }
   for (const [id, d] of boot?.drafts || []) state.drafts.set(id, d);
+  for (const [id, p] of boot?.panels || []) restorePanel(id, p);
   if (state.tabs.length) activateTab(state.convs.has(boot.active) ? boot.active : state.tabs[0]);
   else await newTab();
   if (boot?.note?.rolledBack) toast('La versión nueva no llegó a arrancar y se ha vuelto a la anterior. Tus cambios siguen en la copia de pruebas.', 'err');
