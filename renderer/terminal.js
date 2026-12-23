@@ -696,65 +696,76 @@ function dialogChanged(id) {
 }
 
 // Contesta moviendo la marca hasta la opción (comprobando que llega) y pulsando Enter; en las listas de
-// casillas, Espacio la marca y Enter confirma
-// Pulsa y dice si el aviso se ha ido. Claude Code descarta a veces la tecla (2.1.355, el de carpetas nuevas): le quita
-// la marca «❯» medio segundo y lo deja igual, con la marca en la primera, hasta que alguien se mueve por la lista
-async function pressDialog(id, key) {
-  const bare = () => termScreen(id).join('').replace(/[❯\s]/g, '');
-  const before = bare();
-  api.ptyWrite(id, key);
-  for (let same = 0, other = 0, i = 0; same < 5 && i < 24; i++) {
-    await sleep(150);
-    if (bare() !== before) { if (++other === 2) return true; continue; }
-    other = 0;
-    const d = readDialog(termScreen(id));
-    same = d && markOf(d) >= 0 ? same + 1 : 0;
-  }
-  return false;
-}
+// casillas, Espacio la marca y Enter confirma.
+// Claude Code se protege de las teclas a ciegas (2.1.355, el de carpetas nuevas): descarta siempre la primera, quita
+// la marca «❯» medio segundo, la devuelve a la primera opción y cambia el pie («To add it, press ↓ to Yes, then
+// Enter»). Lo que se teclee nada más volver mueve la marca, pero su Enter también se descarta: hay que dejarlo quieto
+// un momento. Solo se pulsa Enter con la opción pedida marcada, y vale si el aviso se ha ido (el pie no cuenta)
+const DIALOG_QUIET = 700;
 async function answerDialog(id, label, n) {
   const t = terms.get(id);
   if (!t || driving.has(id)) return false;
   driving.add(id);
-  const move = async (key, at) => {
-    api.ptyWrite(id, key);
-    for (let j = 0; j < 20; j++) {
+  let key = '';
+  const read = () => {
+    const d = readDialog(termScreen(id));
+    if (!d || (key && d.key !== key)) return null;
+    // La que se pulsó: la misma etiqueta y, si se repite, la misma posición
+    return { d, at: markOf(d), to: d.options[n]?.label === label ? n : d.options.findIndex((o) => o.label === label) };
+  };
+  // Hasta que se cumpla, o null si se acaba el tiempo
+  const until = async (ok, ms) => {
+    for (const end = Date.now() + ms; ;) {
+      const r = ok();
+      if (r) return r;
+      if (Date.now() > end || terms.get(id) !== t || t.exited) return null;
       await sleep(40);
-      const e = readDialog(termScreen(id));
-      if (e && markOf(e) !== at) break;
     }
   };
+  // Con la marca puesta y sin moverse durante `ms`
+  const settled = (ms) => {
+    let at = -1, since = 0;
+    return until(() => {
+      const r = read();
+      if (!r || r.at < 0 || r.to < 0) { at = -1; return null; }
+      if (r.at !== at) { at = r.at; since = Date.now(); }
+      return Date.now() - since >= ms ? r : null;
+    }, 3000);
+  };
+  // El aviso ya no está (tres lecturas seguidas: a medio pintar tampoco se lee). Sin la marca, una opción suelta se lee
+  // como texto: sigue siendo el mismo aviso. En las casillas basta con que cambie la suya
+  const gone = (was, ms) => {
+    let miss = 0;
+    const same = (d) => d && (was.multi ? d.key === was.key : d.title === was.title && d.text.startsWith(was.text));
+    return until(() => (miss = same(readDialog(termScreen(id))) ? 0 : miss + 1) >= 3, ms);
+  };
   try {
-    let blank = 0, tries = 0, moved = true, key = '';
-    for (let i = 0; i < 60; i++) {
-      const d = readDialog(termScreen(id));
-      const at = d ? markOf(d) : -1;
-      // La que se pulsó: la misma etiqueta y, si se repite, la misma posición
-      const to = !d ? -1 : d.options[n]?.label === label ? n : d.options.findIndex((o) => o.label === label);
-      // A medio pintar (también tras una flecha descartada) se espera; si acaba siendo otro aviso, ese no se contesta
-      if (at < 0 || to < 0 || (key && d.key !== key)) {
-        if (blank++ === 10) return false;
-        // Sigue ahí, pero sin marca: una flecha la hace volver (no contesta nada)
-        if (blank === 6 && d && at < 0 && to >= 0 && (!key || d.key === key)) api.ptyWrite(id, '\x1b[B');
-        await sleep(150);
+    for (let tries = 0; tries < 6; tries++) {
+      const r = await settled(tries ? DIALOG_QUIET : 0);
+      if (!r) {
+        const now = read();
+        if (!now) return tries > 0 && !!key; // se ha ido mientras tanto
+        if (now.to < 0) return false;
+        api.ptyWrite(id, '\x1b[B'); // sigue sin marca: una flecha la hace volver (no contesta nada)
         continue;
       }
-      blank = 0;
-      key = d.key;
-      if (at === to && !moved && d.options.length > 1) { // segundo intento: como a mano, sale de la opción y vuelve
-        moved = true;
-        await move(at ? '\x1b[A' : '\x1b[B', at);
-      } else if (at === to) {
-        // Donde se marca con Espacio la pantalla cambia al momento y repetir desmarcaría
-        if (await pressDialog(id, d.multi ? ' ' : '\r')) return true;
-        if (d.multi) return false;
-        if (++tries === 2) return false;
-        moved = false;
-      } else {
-        moved = true;
-        await move(to > at ? '\x1b[B' : '\x1b[A', at);
-      }
+      key = r.d.key;
+      let { at } = r;
+      const step = async (down) => {
+        api.ptyWrite(id, down ? '\x1b[B' : '\x1b[A');
+        const m = await until(() => { const x = read(); return x && x.at !== at ? x : null; }, 1000);
+        at = m ? m.at : -1;
+        return at >= 0;
+      };
+      // Ya marcada y a la primera no ha valido: como a mano, sale de ella y vuelve
+      let ok = at !== r.to || !tries || r.d.options.length < 2 || await step(!at);
+      while (ok && at !== r.to) ok = await step(r.to > at);
+      if (!ok || read()?.at !== r.to) continue; // descartada: otra vuelta cuando se calme
+      api.ptyWrite(id, r.d.multi ? ' ' : '\r');
+      if (await gone(r.d, 1200)) return true;
+      if (r.d.multi) return false; // Espacio otra vez la desmarcaría
     }
+    termScreenMiss(`contestar «${label}»`, id);
     return false;
   } finally { driving.delete(id); watchDialog(t); }
 }
