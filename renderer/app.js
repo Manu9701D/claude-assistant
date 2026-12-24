@@ -4819,6 +4819,7 @@ function renderPicker() {
   const incog = !!current()?.incognito;
   $('#picker-incog').checked = incog;
   $('#picker').classList.toggle('incog', incog);
+  $('#picker').classList.toggle('wide', !!state.config?.widePicker); // cinco por fila, solo con personal.mjs (no en las copias)
   const multi = !incog && presets().find((p) => p.multi); // de incógnito no: esas pestañas no trabajan con otras
   $('#picker-multi').innerHTML = multi ? multiHeroHtml(multi) : '';
   $('#preset-grid').innerHTML = list.map((p, i) => {

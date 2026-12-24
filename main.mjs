@@ -207,7 +207,7 @@ function publicConfig() {
   const { secrets, ...rest } = config;
   // Próxima ejecución de cada tarea programada (para Configuración › Programadas)
   const schedNext = Object.fromEntries((config.schedules || []).map((s) => [s.id, s.enabled ? nextRun(s, Math.max(s.lastRun || 0, s.created || 0) || Date.now()) : null]));
-  return { ...rest, schedNext, hasApiKey: !!secrets.apiKey, hasOauthToken: !!secrets.oauthToken, profile: TEST_PROFILE, platform: process.platform };
+  return { ...rest, schedNext, hasApiKey: !!secrets.apiKey, hasOauthToken: !!secrets.oauthToken, profile: TEST_PROFILE, platform: process.platform, widePicker: !!personal.DEFAULT_PRESETS };
 }
 
 // ---------- Ventana, bandeja y atajo ----------

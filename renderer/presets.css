@@ -255,6 +255,10 @@ body.has-bg .picker-sub { color: var(--text-2); } /* sobre una imagen de fondo, 
 /* Multitarea: encima de los demás y a lo ancho; a la derecha, a quién reparte */
 #picker-multi { width: min(882px, 100%); margin-bottom: 16px; }
 #picker-multi:empty { display: none; }
+/* Cinco por fila (solo con personal.mjs, ver widePicker en main.mjs); si no caben, las que quepan */
+#picker.wide { container-type: inline-size; }
+#picker.wide :is(.picker-inner, #picker-multi) { width: min(1106px, 100%); }
+@container (min-width: 880px) { #picker.wide #preset-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 .preset-card.hero { flex-direction: row; text-align: left; gap: 18px; padding: 18px 22px; }
 .hero .pc-avatar { width: 58px; height: 58px; margin: 0; flex: none; }
 .ph-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 3px; }
