@@ -60,6 +60,7 @@ Los presets nuevos de `DEFAULT_PRESETS` se añaden una sola vez al arrancar, aun
 ### Consumo
 
 - **Caché compartida entre pestañas:** el prompt de sistema va con `excludeDynamicSections`, así que su parte fija es igual en todas las pestañas y se lee de la caché en vez de volver a escribirse. Abrir una pestaña nueva del mismo preset cuesta unas 9 veces menos.
+- **Salidas largas recortadas:** cuando un comando de la terminal devuelve entre 10.000 y 30.000 caracteres, Claude recibe unos 8.000 (el principio, las líneas con errores y el final) y la ruta de la salida completa, que puede consultar sin pedir permiso. Por encima de 30.000 ya la aparta Claude Code. No se toca lo que Claude lee a propósito (`cat`, `git diff`…) ni los comandos que fallan. Se quita en Configuración › General o en cada preset («De la app»). Las completas están en `salidas`, en la carpeta de datos, y se borran a los 7 días.
 - **Contador por mensaje:** «nuevos → salida · en caché». Leer de la caché cuesta un 10 % de la entrada nueva, por eso va aparte. El coste en dólares solo se muestra con clave de API.
 - **Registro de uso:** cada turno (tokens y coste) y cada cambio del % de la ventana de 5 h van a `usage-log.jsonl`, en la carpeta de datos. `node tools/usage-report.cjs [días]` compara cuántos tokens le cuesta a la app y a la terminal subir un 1 % la ventana. Hay un [issue abierto](https://github.com/anthropics/claude-code/issues/97074) que mide ~1,8× más en modo SDK.
 
@@ -109,6 +110,23 @@ En la vista de terminal:
 - `ca trabajo`, `ca assist -Resume`, `ca local -Model sonnet`: directo. `-DryRun` enseña el comando sin abrirlo.
 - No hay WhatsApp (depende de la app) ni asistente por voz.
 - En Linux y macOS, `terminal/ca` (Node, `ca.mjs`) hace lo mismo: `ca`, `ca trabajo --resume`, `--continue`, `--model`, `--effort`, `--dry-run`; T abre una ventana nueva (Terminal en macOS; Ptyxis, Consola de GNOME, Konsole… en Linux) y en macOS lleva macOS-MCP. Se enlaza una vez en el PATH (`ln -s …/terminal/ca ~/.local/bin/ca`).
+
+## La app desde la terminal: `ca <orden>`
+
+Con la app abierta, `terminal\ca.cmd` (`terminal/ca` en Linux y macOS) también la maneja a ella, y dentro de las pestañas la orden `ca` ya está en el PATH, así que Claude puede usarla. Con `--json`, la salida va lista para scripts.
+
+- `ca pestanas`, `ca leer <pestaña>`, `ca enviar <pestaña> "texto"`.
+- `ca buscar "texto"`: en todas las conversaciones guardadas. `ca uso`: el plan.
+- `ca tareas` y `ca programar "nombre" --pedir "texto" --hora 09:00 --dias L,X` (o `--cada 60`).
+- `ca receta wikipedia --tema Cádiz`, `ca herramientas`, `ca pdf informe.docx`. Todo, en `ca ayuda`.
+
+Desde una pestaña valen las reglas de «Las pestañas pueden trabajar entre ellas», y lo que programe Claude queda **pausado** hasta que lo actives en Configuración › Programadas.
+
+## Herramientas y recetas
+
+- **Convertir en herramienta** (menú de la pestaña o Ctrl+K): deja en el cuadro una petición para que Claude guarde lo que ha resuelto como script probado, con sus instrucciones (una skill). Se queda en el preset de la pestaña, o para todos si no tiene, y la usan las pestañas que abras después. Se ven y se borran en la página del proyecto › Herramientas. Solo gasta cuando la envías.
+- **Recetas del navegador integrado:** un recorrido que se repite (abrir, escribir, pulsar, extraer) guardado para lanzarlo de una vez. Pídele a Claude que lo guarde como receta; no rellenan contraseñas. Viene una de ejemplo, `wikipedia`.
+- **PDF con LibreOffice** (si está instalado): el botón «PDF» de un Word, Excel o PowerPoint abierto en el panel lo enseña tal como se imprimiría. Es una copia temporal (30 días): para conservarlo, `ca pdf` o guárdalo en otro sitio.
 
 ## Uso del plan
 
@@ -217,6 +235,7 @@ npm start
 - `mcp-http.mjs`: servidor MCP mínimo por HTTP (WhatsApp para las pestañas).
 - `team.mjs`: encargos y respuestas entre pestañas.
 - `schedules.mjs`: tareas programadas.
+- `trim.mjs` (salidas largas), `cli.mjs` + `terminal/cli.mjs` (`ca <orden>`), `herramientas.mjs`, `recetas.mjs` y `office.mjs` (PDF con LibreOffice).
 - `tests/`: pruebas (`npm test`).
 - `renderer/`: interfaz (`app.js`, `styles.css`, `parity.css`; `terminal.js` y `terminal.css` para la terminal).
 

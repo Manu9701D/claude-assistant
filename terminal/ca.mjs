@@ -38,6 +38,12 @@ const MODELS = [
 ];
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+// Órdenes para la app abierta (cli.mjs), no un preset
+if (/^(ayuda|pestanas|leer|enviar|buscar|uso|tareas|programar|receta|herramientas|pdf)$/i.test(process.argv[2] || '')) {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), ...process.argv.slice(2)], { stdio: 'inherit' });
+  process.exit(r.status ?? 1);
+}
+
 // ---------- Opciones ----------
 const opts = { preset: '', resume: false, continue: false, model: '', effort: '', dryRun: false };
 for (let i = 2; i < process.argv.length; i++) {

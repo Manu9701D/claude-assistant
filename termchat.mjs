@@ -154,7 +154,7 @@ export const unwrapPasted = (s) => String(s || '').replace(/<pasted_content(?: i
  * @param {(id, data) => void} o.write  teclear en la terminal de la pestaña
  * @param {(conv) => { max, compactAt } | null} [o.ctxLimits]  ventana de contexto y umbral de compactado
  */
-export function createTermChat({ emit, write, ctxLimits = () => null, onSession = () => {} }) {
+export function createTermChat({ emit, write, ctxLimits = () => null, onSession = () => {}, trim = () => null }) {
   const token = crypto.randomBytes(16).toString('hex');
   const tabs = new Map(); // id -> estado (ver attach)
   let port = 0;
@@ -163,11 +163,11 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     const url = new URL(req.url, 'http://x');
     const id = url.pathname.split('/')[2];
     if (url.searchParams.get('k') !== token || !tabs.has(id)) { res.writeHead(403).end(); return; }
-    let body = '';
-    req.on('data', (d) => { body += d; });
+    const body = []; // en trozos: un carácter puede llegar partido entre dos
+    req.on('data', (d) => body.push(d));
     req.on('end', () => {
       let input = {};
-      try { input = JSON.parse(body || '{}'); } catch {}
+      try { input = JSON.parse(Buffer.concat(body).toString('utf8') || '{}'); } catch {}
       onHook(tabs.get(id), input, res);
     });
   });
@@ -177,8 +177,8 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
   // Hooks que se añaden al --settings de cada pestaña
   function hookSettings(id) {
     if (!port) return null;
-    const hook = (timeout) => [{ matcher: '*', hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${id}?k=${token}`, timeout }] }];
-    return { PermissionRequest: hook(86400), UserPromptSubmit: hook(10), Stop: hook(10), Notification: hook(10) };
+    const hook = (timeout, matcher = '*') => [{ matcher, hooks: [{ type: 'http', url: `http://127.0.0.1:${port}/hook/${id}?k=${token}`, timeout }] }];
+    return { PermissionRequest: hook(86400), UserPromptSubmit: hook(10), Stop: hook(10), Notification: hook(10), PostToolUse: hook(10, 'Bash|PowerShell') }; // el último, para las salidas largas (trim.mjs)
   }
 
   function attach(conv) {
@@ -687,6 +687,7 @@ export function createTermChat({ emit, write, ctxLimits = () => null, onSession 
     if (input.transcript_path) setTranscript(t, input.transcript_path);
     const ev = input.hook_event_name;
     if (ev === 'PermissionRequest') return onPermission(t, input, res);
+    if (ev === 'PostToolUse') return reply(res, trim(t.conv, input) || {});
     reply(res, ev === 'UserPromptSubmit' ? openedContext(t) : {});
     if (ev === 'UserPromptSubmit') {
       t.conv.busy = true;

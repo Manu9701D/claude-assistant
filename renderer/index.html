@@ -170,6 +170,7 @@
       </span>
       <span class="art-actions">
         <button type="button" class="art-errs" data-art="errors" hidden></button>
+        <button type="button" class="art-pdf" data-art="pdf" title="Ver como PDF, tal como se imprime (LibreOffice)" hidden>PDF</button>
         <button type="button" class="icon-btn sm" data-art="copy" title="Copiar"></button>
         <button type="button" class="icon-btn sm" data-art="save" title="Descargar"></button>
         <button type="button" class="icon-btn sm" data-art="window" title="Abrir en una ventana"></button>
@@ -362,6 +363,7 @@
         <button type="button" data-ptab="instr">Instrucciones</button>
         <button type="button" data-ptab="mem">Memoria</button>
         <button type="button" data-ptab="files">Archivos</button>
+        <button type="button" data-ptab="tools">Herramientas</button>
         <div class="proj-actions">
           <button type="button" class="btn primary" id="proj-new">Nueva conversación</button>
           <button type="button" class="btn" id="proj-edit">Editar preset</button>
@@ -407,6 +409,12 @@
           <p class="field-help proj-intro">Documentos de referencia del proyecto (manuales, normas, plantillas…). Claude sabe que están y los lee cuando le hacen falta, así que no gastan contexto hasta entonces. Valen para las conversaciones que se abran a partir de ahora.</p>
           <div id="proj-files" class="proj-files"></div>
           <button type="button" class="btn" id="proj-add">Añadir archivos…</button>
+        </section>
+        <section data-ppanel="tools">
+          <h3>Herramientas</h3>
+          <p class="field-help proj-intro">Lo que Claude ya sabe hacer en este proyecto, guardado como script con sus instrucciones para no volver a averiguarlo. Se crean desde una conversación, en el menú de su pestaña: «Convertir en herramienta». Las usan las conversaciones que se abran a partir de ahora.</p>
+          <div id="proj-tools" class="proj-files"></div>
+          <p id="proj-tools-empty" class="field-help">Aún no hay ninguna.</p>
         </section>
       </div>
     </div>
@@ -532,6 +540,10 @@
           <label class="switch-row">
             <span><span class="field-label">Las pestañas pueden trabajar entre ellas</span><span class="field-help">Cuando se lo pidas, Claude puede ver qué hacen las demás pestañas, encargarles trabajo o abrir otras, y recibir su respuesta. Cada encargo gasta del plan como un mensaje tuyo. Las de incógnito quedan fuera.</span></span>
             <input type="checkbox" name="tabTeam" class="switch">
+          </label>
+          <label class="switch-row">
+            <span><span class="field-label">Recortar las salidas largas de la terminal</span><span class="field-help">Cuando un comando devuelve muchísimo texto, Claude recibe el principio, los errores y el final, y dónde está el resto por si lo necesita. Gasta menos en cada mensaje. No afecta a los archivos que lee. Se puede quitar en un preset.</span></span>
+            <input type="checkbox" name="trimOutput" class="switch">
           </label>
           <h3>Notificaciones</h3>
           <p class="field-help">Avisos del sistema cuando la ventana no está delante.</p>

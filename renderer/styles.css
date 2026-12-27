@@ -933,6 +933,15 @@ html:not([data-os="win32"]):not([data-os="darwin"]) .only-desktop { display: non
 .proj-file:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
 .proj-file > svg { width: 15px; height: 15px; flex: none; color: var(--muted); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .proj-file .result-name { max-width: 45%; }
+.proj-tool-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.proj-tool .result-name { max-width: none; }
+.proj-tool .result-name small { color: var(--muted); font-weight: 400; }
+.proj-tool-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-pdf { height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: 600 10.5px/1 inherit; font-family: inherit; letter-spacing: .04em; cursor: pointer; }
+.art-pdf[hidden] { display: none; }
+.art-pdf:hover { background: color-mix(in srgb, var(--raised) 80%, transparent); color: var(--text); }
+.art-pdf.busy { animation: art-pdf 1s ease-in-out infinite alternate; }
+@keyframes art-pdf { to { opacity: .35; } }
 .side-proj { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; opacity: 0; color: var(--muted); transition: opacity .12s; }
 .side-proj svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .side-head:hover .side-proj { opacity: 1; }

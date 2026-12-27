@@ -1442,6 +1442,7 @@ function renderHead() {
   win.title = it.kind === 'url' || it.kind === 'web' ? 'Abrir en el navegador' : file ? 'Abrir con su aplicación' : 'Abrir en una ventana';
   artHead.querySelector('[data-art="save"]').hidden = it.kind === 'url' || it.kind === 'web' || file;
   artHead.querySelector('[data-art="folder"]').hidden = !file;
+  artHead.querySelector('[data-art="pdf"]').hidden = !(file && officeOk && OFFICE_EXT.test(it.path));
   artHead.querySelector('[data-art="copy"]').title = it.kind === 'url' || it.kind === 'web' ? 'Copiar la dirección' : file ? 'Copiar la ruta' : 'Copiar';
   artEl.querySelector('[data-art="wide"]').title = artEl.classList.contains('wide') ? 'Volver al chat' : 'Ampliar sobre el chat';
   renderErrors();
@@ -1472,6 +1473,7 @@ artEl.addEventListener('click', async (e) => {
     return;
   }
   if (a === 'errors') { openErrors(it); return; }
+  if (a === 'pdf') { viewAsPdf(it, btn); return; }
   if (a === 'retry') { if (it.down) retryLocal(it); else refill(it); return; }
   if (a === 'view' || a === 'code' || a === 'diff') { if (it.tab !== a) { it.tab = a; renderBody(it); renderHead(); keepPanel(it.convId); } }
   else if (a === 'window') { if (it.kind === 'file') api.openPath(it.path); else if (it.kind === 'url' || it.kind === 'web') window.open(it.text); else api.previewHtml(it.text); } // window.open → navegador
@@ -1485,6 +1487,20 @@ artEl.addEventListener('click', async (e) => {
     if (f) toast(`Guardado en ${shortPath(f)}`);
   }
 });
+// Word, Excel y PowerPoint como al imprimir, con LibreOffice si está instalado (office.mjs), en otra pestaña del panel
+const OFFICE_EXT = /\.(docx?|docm|dotx|odt|rtf|xlsx?|xlsm|ods|csv|pptx?|ppsx|odp)$/i;
+let officeOk = false;
+api.officeAvailable().then((ok) => { officeOk = ok; if (artifact) renderHead(); }).catch(() => {});
+async function viewAsPdf(it, btn) {
+  if (it.dirty || it.viewDirty) { toast('Guarda antes los cambios: el PDF sale del archivo guardado'); return; }
+  btn.disabled = true;
+  btn.classList.add('busy');
+  const r = await api.officePdf(it.path).catch((e) => ({ error: e.message }));
+  btn.disabled = false;
+  btn.classList.remove('busy');
+  if (r.error) toast(r.error);
+  else if (state.convs.has(it.convId)) openItem(it.convId, fileItem(r.file), { focus: artifact === it });
+}
 artHead.querySelector('.art-crumb').addEventListener('click', (e) => {
   const it = artifact;
   if (!it) return;
@@ -2090,6 +2106,7 @@ tabsEl.addEventListener('contextmenu', (e) => {
     ...(c?.picker ? [] : [{ value: 'dup', title: c?.preset ? `Otra pestaña de ${c.preset.name}` : 'Otra pestaña en la misma carpeta' }]),
     ...(c?.preset && presets().some((p) => p.id === c.preset.id) ? [{ value: 'project', title: `Abrir el proyecto «${c.preset.name}»`, desc: 'Conversaciones, instrucciones, memoria y archivos' }] : []),
     ...(c?.messages?.length ? [{ value: 'export', title: 'Exportar a Markdown…' }] : []),
+    ...(canConvert(c) ? [{ value: 'tool', title: 'Convertir en herramienta…', desc: 'Guarda lo resuelto como script para repetirlo' }] : []),
     ...(c?.picker ? [] : [{ value: 'split', title: 'Mover a la otra mitad', desc: isSplit() ? '' : 'Con la misma cuenta, a la mitad derecha de esta ventana; con otra, a una ventana al lado' }]),
     ...(c?.terminal ? [{ value: 'remote', title: 'Controlar desde el móvil', selected: !!c.remote, desc: 'En la app de Claude del móvil (Code) o en claude.ai/code' }] : []),
     ...(url ? [{ value: 'remote-url', title: 'Copiar el enlace de control remoto', desc: url.replace('https://', '') }] : []),
@@ -2102,6 +2119,7 @@ tabsEl.addEventListener('contextmenu', (e) => {
     if (it.value === 'rename') startRename(tabsEl.querySelector(`.tab[data-id="${CSS.escape(id)}"]`));
     else if (it.value === 'dup') openSession({ presetId: c.preset?.id, cwd: c.cwd, here: true }); // con la cuenta de esta ventana
     else if (it.value === 'export') exportConversation(c, null, true);
+    else if (it.value === 'tool') convertToTool(c);
     else if (it.value === 'project') openProject(c.preset.id);
     else if (it.value === 'split' && isSplit()) moveToHalf(id);
     else if (it.value === 'split') splitWindow(tabsEl.querySelector(`.tab[data-id="${CSS.escape(id)}"]`) || $('#tb-menu'), id);
@@ -4365,6 +4383,7 @@ async function openSettings(tab = 'general') {
   form.blankBare.checked = cfg.blankBare !== false;
   form.autoPreview.checked = cfg.autoPreview !== false;
   form.tabTeam.checked = cfg.tabTeam !== false;
+  form.trimOutput.checked = cfg.trimOutput !== false;
   $('#ext-q').value = toolsQuery.global = '';
   $('#settings-msg').textContent = '';
   syncSecretRows();
@@ -4624,6 +4643,7 @@ form.addEventListener('submit', async (e) => {
     blankBare: form.blankBare.checked,
     autoPreview: form.autoPreview.checked,
     tabTeam: form.tabTeam.checked,
+    trimOutput: form.trimOutput.checked,
     ...clears,
   };
   if (form.apiKey.value) patch.apiKey = form.apiKey.value;
@@ -4896,6 +4916,7 @@ function openPresetEditor(preset) {
     cwd: state.config?.cwd || '', addDirs: [], model: '', effort: '', permissionMode: '', chrome: false, chromeAsk: false, desktop: false, whatsapp: false, plugins: true, instructions: '', startupPrompt: '',
   };
   const p = editingPreset;
+  p.trim = p.trim !== false;
   $('#pe-title').textContent = preset ? `Editar «${preset.name}»` : 'Nuevo preset';
   for (const k of ['name', 'emoji', 'description', 'cwd', 'instructions', 'startupPrompt']) pform[k].value = p[k] || '';
   pform.addDirs.value = (p.addDirs || []).join('\n');
@@ -5083,6 +5104,7 @@ function toolsHtml(list, base, own, scope, app) {
       ...(app.chrome ? [{ app: 'chromeAsk', sub: true, cls: 'tl-sub', label: 'Preguntar antes de abrirlo', icon: I.question, meta: 'Si no le pides expresamente el navegador (Chrome, una web…), te pregunta antes.' }] : []),
       { app: 'whatsapp', label: 'WhatsApp en segundo plano', icon: I.chat, meta: 'Busca, lee y envía mensajes y archivos sin quitarte el foco. Gasta poco.' },
       ...(IS_WIN || IS_MAC ? [{ app: 'desktop', label: desktop[0], icon: I.terminal, meta: `Abre y maneja programas (${desktop[1]}): ve la pantalla, hace clic y escribe. Es lo que más gasta.` }] : []),
+      { app: 'trim', sub: true, label: 'Recortar las salidas largas', icon: I.terminal, meta: 'De un comando con muchísimo texto, Claude recibe lo importante y dónde está el resto. Gasta menos.' },
     ], { bulk: false });
   }
   // Los de claude.ai son de cada cuenta: un grupo por cuenta (se encienden y apagan por nombre, en todas)
@@ -6370,6 +6392,37 @@ const projPreset = () => presets().find((p) => p.id === proj.id);
 const projDirty = () => ($('#proj-instr').value !== proj.instrSaved || (proj.md && $('#proj-md').value !== proj.mdSaved)) ? 'instr'
   : proj.memFile && $('#proj-mem-text').value !== proj.memSaved ? 'mem' : '';
 
+// «Convertir en herramienta» (herramientas.mjs): la petición queda en el cuadro, para completarla o enviarla
+const canConvert = (c) => !!c?.terminal && !c.multi && !c.incognito && c.messages?.some((m) => m.role === 'assistant');
+async function convertToTool(c) {
+  const text = await api.toolboxPrompt(c.id);
+  if (!text) return;
+  if (c.id !== state.activeId) await activateTab(c.id);
+  if (termViewOf(c.id) === 'terminal') setTermView(c.id, 'chat');
+  putInput(c.id, text, { replace: true });
+  focusInput();
+  toast('Revisa la petición y envíala: Claude creará la herramienta');
+}
+async function renderProjTools() {
+  const id = proj.id;
+  const list = await api.toolboxList(id).catch(() => []);
+  if (proj.id !== id) return;
+  proj.tools = list;
+  $('#proj-tools-empty').hidden = !!list.length;
+  $('#proj-tools').innerHTML = list.map((t, i) => `<div class="proj-file proj-tool" title="${esc(t.dir)}">${I.tool}
+      <span class="proj-tool-text"><span class="result-name">${esc(t.name)}${t.common ? ' <small>de todos los presets</small>' : ''}</span><span class="proj-tool-desc">${esc(t.description)}</span></span>
+      <button type="button" class="icon-btn sm" data-tact="folder" data-i="${i}" title="Abrir su carpeta">${I.folder}</button>
+      <button type="button" class="icon-btn sm" data-tact="del" data-i="${i}" title="Mandar a la papelera">${I.x}</button>
+    </div>`).join('');
+}
+$('#proj-tools').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-tact]');
+  const t = b && proj.tools?.[b.dataset.i];
+  if (!t) return;
+  if (b.dataset.tact === 'folder') { api.openPath(t.dir); return; }
+  if (await api.toolboxTrash(proj.id, t.name)) toast(`«${t.name}» está en la papelera`);
+  renderProjTools();
+});
 async function openProject(id, tab = 'convs') {
   const p = presets().find((x) => x.id === id);
   if (!p || document.querySelector('dialog[open]')) return;
@@ -6385,6 +6438,7 @@ async function openProject(id, tab = 'convs') {
   $('#proj-msg').textContent = '';
   $('#proj-md-state').textContent = '';
   renderProjFiles();
+  renderProjTools();
   renderProjConvs();
   projDialog.showModal();
   projTab(tab);

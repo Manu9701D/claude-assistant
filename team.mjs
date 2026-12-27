@@ -117,7 +117,7 @@ export function transcriptOf(messages, count) {
   }).join('\n\n');
   return out.length > MAX_READ ? `(principio recortado)\n…${out.slice(-MAX_READ)}` : out;
 }
-function stateOf(c) {
+export function stateOf(c) {
   if (c.prompts?.length || c.asking) return 'espera una respuesta del usuario';
   if (c.busy) return 'trabajando';
   return c.messages?.length ? 'libre' : 'libre, sin mensajes';

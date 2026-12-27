@@ -17,7 +17,7 @@ import { createSearch } from './search.mjs';
 import { createIncognito } from './incognito.mjs';
 import { readMcpb, installMcpb, removeMcpbDir } from './mcpb.mjs';
 import { createBrowser, BROWSER_PARTITION } from './browser.mjs';
-import { createTeam, multiNote, multiPreset } from './team.mjs';
+import { createTeam, multiNote, multiPreset, shortId, stateOf, transcriptOf } from './team.mjs';
 import { createHttpMcp } from './mcp-http.mjs';
 import { createUnixJobs } from './unix-jobs.mjs';
 import { readOutput, stopTask } from './bgtasks.mjs';
@@ -26,6 +26,11 @@ import { createPreview, lockPermissions, canLoad, PREVIEW_PARTITION } from './pr
 import { createSchedules, cleanSchedule, nextRun } from './schedules.mjs';
 import { watchHangs } from './hangs.mjs';
 import { SELF_ID, selfPreset, prepareSelf, selfStateFile } from './mejoras.mjs';
+import { createTrimmer } from './trim.mjs';
+import { createCli, parseDays } from './cli.mjs';
+import { createToolbox } from './herramientas.mjs';
+import { createRecipes } from './recetas.mjs';
+import { createOffice } from './office.mjs';
 import { z } from 'zod';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -115,6 +120,7 @@ const DEFAULTS = {
   blankBare: true,         // pestañas en blanco (sin preset, para dudas generales): sin conectores MCP ni plugins
   splitAt: 0.5,            // parte de la ventana que queda a la izquierda al dividirla (se arrastra)
   tabTeam: true,           // las pestañas pueden verse y encargarse trabajo (team.mjs)
+  trimOutput: true,        // las salidas muy largas de la terminal llegan a Claude recortadas (trim.mjs)
   autoPreview: true,       // los documentos que Claude crea o cambia (Word, Excel, PDF, HTML…) se abren solos en el panel lateral
   ext: {},                 // conectores, skills y plugins apagados en todas las pestañas: { mcp|skills|plugins: { nombre: false } } (ver extOff)
 };
@@ -760,7 +766,19 @@ const INCOGNITO_NOTE = 'Esta conversación es de incógnito: se borra al cerrar 
 // Pestañas de incógnito: lo que Claude Code guarde de sus sesiones se borra al cerrarlas (incognito.mjs)
 const incognito = createIncognito({ home: HOME, dataDir: DATA_DIR, log: (m) => logError('incógnito')(m) });
 // Vista de chat de esas pestañas: lee su transcripción y responde a sus preguntas y permisos (termchat.mjs)
+// Salidas largas de la terminal: Claude recibe un extracto y la ruta de la entera (Configuración › General y cada preset)
+const trimmer = createTrimmer({ dir: path.join(DATA_DIR, 'salidas'), log: (m) => logError('recorte')(m) });
+setTimeout(() => trimmer.clean(), 60000);
+function trimOutput(conv, input) {
+  if (config.trimOutput === false || findPreset(conv.preset?.id)?.trim === false) return null;
+  const r = trimmer.hook(conv.id, input);
+  if (r) logUsage({ kind: 'trim', convId: conv.id, saved: r.saved });
+  return r?.out;
+}
+// Lo creado con «Convertir en herramienta» (herramientas.mjs)
+const toolbox = createToolbox({ dir: path.join(DATA_DIR, 'herramientas') });
 const termchat = createTermChat({
+  trim: trimOutput,
   emit: sessionEvent, write: (id, data) => terminals.write(id, data), ctxLimits,
   // Las sesiones de una pestaña de incógnito (también las de /clear), para borrarlas al cerrarla
   onSession: (conv, sid) => {
@@ -855,6 +873,7 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   if (append) args.push('--append-system-prompt', append);
   const inCwd = (f) => conv.cwd && !path.relative(conv.cwd, f).startsWith('..') && !path.isAbsolute(path.relative(conv.cwd, f));
   const dirs = [...(preset?.addDirs || []).filter((x) => x && fs.existsSync(x)), ...knowledge.filter((f) => !inCwd(f)).map((f) => path.dirname(f))];
+  if (!preset?.multi) dirs.push(...toolbox.dirsFor(preset?.id)); // sus skills
   for (const d of [...new Set(dirs)]) args.push('--add-dir', d);
   // Las que el usuario puso en el preset: su aviso «Adding a new directory» se contesta solo (terminal.js, presetDir)
   const real = (d) => { try { return fs.realpathSync.native(d); } catch { return d; } };
@@ -874,6 +893,8 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   const hooks = termchat.hookSettings(conv.id);
   if (hooks) settings.hooks = hooks;
   settings.permissions = { allow: ['vista_previa', 'pestanas_listar', 'pestana_leer'].map((n) => `mcp__claude-assistant__${n}`) }; // solo enseñan una página local o leen las otras pestañas
+  // El resto de una salida recortada (trim.mjs), sin pedir permiso
+  settings.permissions.allow.push(`Read(//${path.join(trimmer.dir, conv.id).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_m, d) => d.toLowerCase()).replace(/^\//, '')}/**)`);
   if (preset?.multi) { // solo habla con las demás pestañas: encargarles cosas es para lo que se abre
     args.push('--tools', '');
     settings.permissions.allow.push(...['pestana_enviar', 'pestana_abrir'].map((n) => `mcp__claude-assistant__${n}`));
@@ -898,7 +919,8 @@ ${knowledge.map((f) => `- ${f}`).join('\n')}`, preset?.whatsapp && WHATSAPP_NOTE
   if (Object.keys(mcpServers).length) args.push('--mcp-config', JSON.stringify({ mcpServers }));
   const env = withAccount({ ...buildEnv(), ...githubEnv(preset?.github), COLORTERM: 'truecolor', ...(bare ? { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } : {}) }, conv.account);
   // Si la app se abrió desde otra sesión de Claude Code, que no se crea anidada
-  for (const k of ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN']) delete env[k];
+  for (const k of ['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CA_PORT', 'CA_KEY']) delete env[k];
+  if (!preset?.multi) Object.assign(env, cli.env(conv.id, env)); // «ca …» (cli.mjs)
   const cwd = fs.existsSync(conv.cwd) ? conv.cwd : HOME;
   const file = terminalClaude(config.claudePath, __dirname);
   claudeChanged(file);
@@ -1633,7 +1655,7 @@ async function historyItem(file, st) {
   return { id: path.basename(file, '.jsonl'), cwd, title: customTitle || aiTitle || summary || prompt, prompt, mtime: st.mtimeMs };
 }
 
-ipcMain.handle('history:list', async () => {
+async function historyList() {
   const files = [];
   let dirs = [];
   try { dirs = await fs.promises.readdir(PROJECTS_DIR); } catch {}
@@ -1659,7 +1681,8 @@ ipcMain.handle('history:list', async () => {
   // Las que ya están abiertas en alguna pestaña
   const open = new Map(terminals.list().map((c) => [c.sessionId || c.id, c.id]));
   return items.filter((it) => it && !incognito.has(it.id)).map((it) => ({ ...it, openIn: open.get(it.id) || null }));
-});
+}
+ipcMain.handle('history:list', historyList);
 
 // Buscar en el texto de las conversaciones: [{ id, snippet }]
 ipcMain.handle('history:search', async (_e, query) => {
@@ -1947,6 +1970,7 @@ ipcMain.handle('tab:close', (_e, id) => {
   termchat.detach(id);
   team.closed(id);
   tabPanels.delete(id);
+  if (conv?.incognito) setTimeout(() => trimmer.forget(id), 2500);
   terminals.close(id); // también todo lo que lanzó la pestaña (shells, servidores…)
   // Incógnito: se borra cuando el proceso ya ha salido (y otra vez más tarde, por si algo seguía escribiendo)
   if (conv?.incognito) {
@@ -2018,6 +2042,7 @@ function savePreset(preset) {
     desktop: !!preset.desktop,
     whatsapp: !!preset.whatsapp,
     plugins: preset.plugins !== false,
+    trim: preset.trim !== false, // recortar las salidas largas de la terminal
     ...(preset.multi ? { multi: true } : {}), // Multitarea (team.mjs)
     ext: cleanExt(preset.ext),
     instructions: String(preset.instructions || ''),
@@ -2040,14 +2065,19 @@ const presetsMcp = createHttpMcp({
   name: 'presets',
   instructions: [
     'Presets de Claude Assistant (la app desde la que corre esta sesión): perfiles con los que se abren las pestañas. Usa estas herramientas cuando el usuario pida crear, ver o cambiar un preset; no edites a mano la configuración de la app (la sobrescribe).',
-    'Antes de cambiar uno, míralo con presets_list. Si falta algo importante (sobre todo la carpeta de trabajo), pregunta. Al terminar, di que ya aparece al abrir una pestaña nueva.',
+    'Antes de cambiar uno, míralo con presets_list y su id. Si falta algo importante (sobre todo la carpeta de trabajo), pregunta. Al terminar, di que ya aparece al abrir una pestaña nueva.',
   ].join('\n'),
   tools: [
     {
       name: 'presets_list',
-      description: 'Lista los presets de Claude Assistant con todos sus campos.',
-      shape: {},
-      run: () => ({ content: [{ type: 'text', text: JSON.stringify(config.presets.map(presetFields), null, 2) }] }),
+      description: 'Lista los presets de Claude Assistant (id, nombre, descripción y carpeta). Con id, todos los campos de ese, con sus instrucciones.',
+      shape: { id: z.string().optional().describe('id o nombre exacto de un preset, para verlo entero') },
+      run: ({ id }) => {
+        if (!id) return { content: [{ type: 'text', text: config.presets.map((p) => `${p.id} · ${p.name}${p.description ? ` · ${p.description}` : ''} · ${p.cwd || '(carpeta general)'}`).join('\n') || 'No hay presets.' }] };
+        const p = findPreset(id) || config.presets.find((x) => x.name.toLowerCase() === id.trim().toLowerCase());
+        if (!p) throw new Error(`No hay ningún preset «${id}». Usa presets_list sin id para verlos.`);
+        return { content: [{ type: 'text', text: JSON.stringify(presetFields(p), null, 2) }] };
+      },
     },
     {
       name: 'presets_save',
@@ -2086,7 +2116,7 @@ const presetsMcp = createHttpMcp({
         }
         const saved = savePreset(p);
         presetsChanged();
-        return { content: [{ type: 'text', text: `${old ? 'Preset cambiado' : 'Preset creado'}:\n${JSON.stringify(presetFields(saved), null, 2)}` }] };
+        return { content: [{ type: 'text', text: `${old ? `Preset cambiado (${Object.keys(args).filter((k) => k !== 'id' && args[k] !== undefined).join(', ') || 'nada'})` : 'Preset creado'}: «${saved.name}», id ${saved.id}, carpeta ${saved.cwd}` }] };
       },
     },
   ],
@@ -2177,7 +2207,8 @@ app.on('web-contents-created', (_e, wc) => {
     if (guest.session === session.fromPartition(BROWSER_PARTITION)) browser.guestCreated(guest); else preview.guestCreated(guest, wc);
   });
 });
-const browser = createBrowser({ send, log: logError('navegador') });
+const recipes = createRecipes({ dir: path.join(DATA_DIR, 'recetas') });
+const browser = createBrowser({ send, recipes, log: logError('navegador') });
 ipcMain.on('browser:attach', (_e, convId, wcId) => browser.attach(String(convId), wcId));
 app.whenReady().then(() => {
   lockPermissions(BROWSER_PARTITION);
@@ -2186,10 +2217,134 @@ app.whenReady().then(() => {
 const appTools = [...browser.tools.map((t) => t.name), ...team.tools.map((t) => t.name), preview.tool.name];
 const appMcp = createHttpMcp({
   name: 'claude-assistant',
-  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace (con captura: true ves cómo queda). Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer. Cada pestaña de la app es otra conversación de Claude Code: si el usuario habla de otra pestaña o quiere que colaboren, usa pestanas_listar, pestana_leer, pestana_enviar y pestana_abrir. Un mensaje que empieza por «[Encargo de la pestaña…]», «[Respuesta de la pestaña…]» o «[Aviso de la pestaña…]» lo ha traído la app desde otra pestaña, no lo ha escrito el usuario.',
+  instructions: 'Herramientas de Claude Assistant, la app desde la que corre esta sesión. Si arrancas un servidor local para que el usuario vea algo (vista previa, web en desarrollo), ábrelo con vista_previa en vez de solo dar el enlace (con captura: true ves cómo queda). Para navegar por webs a la vista del usuario (rellenar formularios, webs con sesión iniciada, comprobar cómo se ve algo), usa el navegador integrado: navegador_abrir y después navegador_leer. Cada pestaña de la app es otra conversación de Claude Code: si el usuario habla de otra pestaña o quiere que colaboren, usa pestanas_listar, pestana_leer, pestana_enviar y pestana_abrir. En la terminal tienes la orden «ca» de la app (ca ayuda): buscar en conversaciones anteriores, uso del plan, tareas programadas, documentos de Office a PDF y recetas del navegador. Un mensaje que empieza por «[Encargo de la pestaña…]», «[Respuesta de la pestaña…]» o «[Aviso de la pestaña…]» lo ha traído la app desde otra pestaña, no lo ha escrito el usuario.',
   tools: [...browser.tools, ...team.tools, preview.tool],
 });
 app.on('will-quit', () => appMcp.close());
+
+// ---------- Documentos a PDF con LibreOffice (office.mjs) ----------
+const office = createOffice({ dir: path.join(DATA_DIR, 'pdf') });
+setTimeout(() => office.clean(), 60000);
+ipcMain.handle('office:available', () => office.available());
+ipcMain.handle('office:pdf', async (_e, file) => {
+  try { return { file: await office.toPdf(file) }; } catch (e) { return { error: e.message }; }
+});
+
+// ---------- Herramientas creadas desde una conversación (herramientas.mjs) ----------
+ipcMain.handle('toolbox:list', (_e, presetId) => toolbox.list(presetId));
+ipcMain.handle('toolbox:prompt', (_e, convId) => {
+  const c = convOf(convId);
+  const p = findPreset(c?.preset?.id);
+  return c && !c.incognito ? toolbox.prompt(p?.id, p?.name) : null;
+});
+ipcMain.handle('toolbox:trash', async (_e, presetId, name) => {
+  const d = toolbox.folderOf(presetId, String(name));
+  try { if (d) await shell.trashItem(d); } catch { return false; }
+  return !!d;
+});
+
+// ---------- «ca …»: la app desde una terminal o desde sus pestañas (cli.mjs) ----------
+const whenText = (t) => (t ? new Date(t).toLocaleString('es-ES', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'nunca');
+const viaTeam = async (name, args, tab) => (await team.tools.find((t) => t.name === name).run(args, { tab })).content[0].text;
+// Para el usuario desde su terminal (sin pestaña): las que ve él, menos las de incógnito
+const userTabs = () => terminals.list().filter((c) => !assist.owns(c.id) && !c.incognito);
+function userTab(ref) {
+  const r = String(ref || '').trim().toLowerCase();
+  if (!r) throw new Error('Falta la pestaña: míralas con «ca pestanas».');
+  const all = userTabs();
+  const name = (c) => String(c.title || '').toLowerCase();
+  const byId = /^[0-9a-f-]{8,36}$/.test(r) ? all.filter((c) => c.id.startsWith(r)) : [];
+  const hit = [byId, all.filter((c) => name(c) === r), all.filter((c) => name(c).includes(r))].find((x) => x.length) || [];
+  if (hit.length === 1) return hit[0];
+  throw new Error(hit.length ? `Hay ${hit.length} pestañas que encajan con «${ref}»: ${hit.map((c) => `${shortId(c.id)} «${c.title}»`).join(', ')}.` : `No hay ninguna pestaña «${ref}». Míralas con «ca pestanas».`);
+}
+const cliCommands = {
+  pestanas: async ({ tab }) => {
+    if (tab) await viaTeam('pestanas_listar', {}, tab); // mismas condiciones: activado y no de incógnito
+    const data = userTabs().map((c) => ({ id: c.id, titulo: c.title, preset: c.preset?.name || null, estado: stateOf(c), carpeta: c.cwd, esta: c.id === tab }));
+    return { data, text: data.map((c) => `${shortId(c.id)} · ${c.titulo}${c.preset && c.preset !== c.titulo ? ` · ${c.preset}` : ''} · ${c.estado} · ${c.carpeta}${c.esta ? ' · (esta)' : ''}`).join('\n') || 'No hay pestañas abiertas.' };
+  },
+  leer: async ({ args, opts, tab }) => {
+    const n = Math.min(60, Math.max(1, parseInt(opts.mensajes, 10) || 8));
+    if (tab) return viaTeam('pestana_leer', { pestana: args[0] || '', mensajes: n }, tab);
+    const c = userTab(args[0]);
+    if (!c.messages?.length) termchat.load(c.id);
+    return c.messages?.length ? transcriptOf(c.messages, n) : '(sin mensajes)';
+  },
+  enviar: async ({ args, tab }) => {
+    const text = args.slice(1).join(' ').trim();
+    if (!text) throw new Error('Uso: ca enviar <pestaña> "texto"');
+    if (tab) return viaTeam('pestana_enviar', { pestana: args[0], mensaje: text }, tab);
+    const c = userTab(args[0]);
+    termchat.send(c.id, { text });
+    if (!terminals.running(c.id)) send('ui:run-tab', { convId: c.id });
+    return `Enviado a «${c.title}».`;
+  },
+  buscar: async ({ args, opts }) => {
+    const q = args.join(' ').trim();
+    if (q.length < 2) throw new Error('Uso: ca buscar "texto"');
+    const items = new Map((await historyList()).map((it) => [it.id, it]));
+    const { hits } = await textSearch.search(q.slice(0, 200), historyFiles);
+    const data = hits.map((h) => ({ it: items.get(path.basename(h.file, '.jsonl')), h })).filter((x) => x.it)
+      .sort((a, b) => b.it.mtime - a.it.mtime).slice(0, Math.min(100, parseInt(opts.max, 10) || 10))
+      .map(({ it, h }) => ({ id: it.id, titulo: it.title, fecha: new Date(it.mtime).toISOString(), carpeta: it.cwd, trozo: h.snippet, archivo: h.file }));
+    return { data, text: data.map((d) => `${d.fecha.slice(0, 10)} · ${d.titulo} · ${d.id}\n  ${String(d.trozo || '').replace(/\s+/g, ' ').trim()}`).join('\n') || 'Nada coincide.' };
+  },
+  uso: async ({ tab }) => {
+    const acc = accKey(tab ? convOf(tab)?.account : accountOfWin(win));
+    if (!usages.get(acc)) await refreshUsage(acc);
+    const u = usages.get(acc);
+    if (!u?.available) return { data: u || null, text: 'El uso del plan no está disponible ahora.' };
+    const line = (n, w) => w && `${n}: ${Math.round(w.used)} % usado · se reinicia ${whenText(w.resetsAt)}`;
+    return { data: u, text: [line('Sesión de 5 h', u.session), line('Semana', u.week), ...(u.models || []).map((m) => line(`Semana, ${m.name}`, m))].filter(Boolean).join('\n') };
+  },
+  tareas: async () => {
+    const data = (config.schedules || []).map((s) => ({ id: s.id, nombre: s.name, activa: s.enabled, preset: findPreset(s.presetId)?.name || null, siguiente: schedules.nextRun(s) }));
+    return { data, text: data.map((s) => `${s.nombre} · ${s.activa ? `siguiente: ${whenText(s.siguiente)}` : 'pausada'}${s.preset ? ` · ${s.preset}` : ''}`).join('\n') || 'No hay tareas programadas.' };
+  },
+  programar: async ({ args, opts, tab }) => {
+    if (tab && convOf(tab)?.incognito) throw new Error('Esta pestaña es de incógnito: no deja tareas programadas.');
+    const name = args.join(' ').trim();
+    if (!name || !opts.pedir?.trim() || (!opts.cada && !opts.hora)) throw new Error('Uso: ca programar "nombre" --pedir "texto" (--cada minutos | --hora 09:00 [--dias L,M,X,J,V]) [--preset nombre]');
+    if (opts.cada && !(parseInt(opts.cada, 10) >= 5)) throw new Error('--cada son minutos, y como poco 5.');
+    if (opts.hora && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(opts.hora)) throw new Error('--hora va como 09:00.');
+    if ((config.schedules || []).length >= 100) throw new Error('Ya hay 100 tareas programadas.');
+    const p = opts.preset && config.presets.find((x) => x.id === opts.preset || x.name.toLowerCase() === opts.preset.trim().toLowerCase());
+    if (opts.preset && !p) throw new Error(`No hay ningún preset «${opts.preset}».`);
+    const s = cleanSchedule({ name, prompt: opts.pedir, presetId: p?.id, every: opts.cada, time: opts.hora, days: parseDays(opts.dias), enabled: !tab }, config.presets.map((x) => x.id));
+    config.schedules = [...(config.schedules || []), s];
+    saveConfig();
+    for (const w of appWins) post(w, 'config:changed', publicConfig());
+    return tab ? `Creada «${s.name}», pausada: el usuario tiene que activarla en Configuración › Programadas.` : `Creada «${s.name}» · siguiente: ${whenText(schedules.nextRun(s))}`;
+  },
+  receta: async ({ args, opts, tab }) => {
+    const { json, borrar, pestana, ...values } = opts;
+    if (!args[0]) { const data = recipes.list(); return { data, text: data.map((r) => `${r.nombre} · ${r.descripcion}${Object.keys(r.parametros).length ? ` · ${Object.entries(r.parametros).map(([k, d]) => `--${k}${d ? ` (${d})` : ''}`).join(' ')}` : ''}`).join('\n') }; }
+    if (borrar) { recipes.remove(args[0]); return `Borrada «${args[0]}».`; }
+    const id = tab || (pestana ? userTab(pestana).id : winTabs.get(win)?.active);
+    if (!convOf(id)) throw new Error('Hace falta una pestaña abierta donde enseñar el navegador (--pestana).');
+    const data = await browser.runRecipe(id, args[0], values);
+    return { data, text: JSON.stringify(data, null, 2) };
+  },
+  herramientas: async ({ tab }) => {
+    const own = convOf(tab)?.preset?.id;
+    const data = tab ? toolbox.list(own) : [...config.presets.flatMap((p) => toolbox.list(p.id).filter((t) => !t.common).map((t) => ({ ...t, preset: p.name }))), ...toolbox.list(null)];
+    return { data, text: data.map((t) => `${t.name}${t.preset ? ` · ${t.preset}` : ''} · ${t.description}\n  ${t.dir}`).join('\n') || 'Aún no hay ninguna. Se crean con «Convertir en herramienta».' };
+  },
+  pdf: async ({ args, opts, cwd }) => {
+    if (!args[0]) throw new Error('Uso: ca pdf <archivo> [salida.pdf]');
+    const src = path.resolve(cwd || HOME, args[0]);
+    const out = args[1] ? path.resolve(cwd || HOME, args[1]) : path.join(path.dirname(src), `${path.basename(src, path.extname(src))}.pdf`);
+    if (!/\.pdf$/i.test(out)) throw new Error('La salida tiene que acabar en .pdf.');
+    if (fs.existsSync(out) && !opts.forzar) throw new Error(`Ya existe ${out}: indica otro nombre o añade --forzar.`);
+    await fs.promises.copyFile(await office.toPdf(src), out);
+    return { data: { archivo: out }, text: out };
+  },
+};
+// Con node si lo hay (arranca antes); si no, la propia app haciendo de node
+const nodeBin = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, IS_WIN ? 'node.exe' : 'node')).find((f) => fs.existsSync(f)) || process.execPath;
+const cli = createCli({ dir: DATA_DIR, client: path.join(__dirname, 'terminal', 'cli.mjs'), node: nodeBin, commands: cliCommands, log: (m) => logError('ca')(m) });
+app.on('will-quit', () => cli.close());
 ipcMain.handle('tab:rename', (_e, id, title) => {
   const c = terminals.get(id);
   if (!c) return;

@@ -22,6 +22,7 @@ function palActions() {
     { icon: I.list, title: 'Barra lateral', desc: 'Mostrar u ocultar', keys: 'Ctrl+Shift+E', run: () => toggleSidebar() },
     { icon: I.retry, title: 'Volver a un mensaje anterior', desc: '/rewind', off: !chat || !c.terminal || c.busy, run: () => openRewind() },
     { icon: I.download, title: 'Exportar la conversación', desc: 'Markdown', off: !c?.messages?.length, run: () => exportConversation(c, null, true) },
+    { icon: I.tool, title: 'Convertir en herramienta', desc: 'Guardar lo resuelto como script para repetirlo', off: !canConvert(c), run: () => convertToTool(c) },
     { icon: I.x, title: 'Cerrar esta pestaña', keys: 'Ctrl+W', off: !c, run: () => closeTab(c.id) },
     ...[...document.querySelectorAll('#settings .settings-nav [data-tab]')].map((b) => set(b.dataset.tab, b.textContent.trim())),
     { icon: I.question, title: 'Atajos de teclado', desc: 'ayuda', keys: 'F1', run: () => showHelp() },

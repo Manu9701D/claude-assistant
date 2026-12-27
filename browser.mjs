@@ -4,6 +4,7 @@
 // pulsar, escribir, teclas, captura y JavaScript. Los clics y teclas van como entrada real (sendInputEvent).
 import { webContents, session, nativeImage } from 'electron';
 import { z } from 'zod';
+import { STEP } from './recetas.mjs';
 
 export const BROWSER_PARTITION = 'persist:navegador';
 const WEB_URL = /^(https?:\/\/|about:blank$)/i;
@@ -29,7 +30,7 @@ const READ_PAGE = `(() => {
   return { title: document.title, url: location.href, text: text.slice(0, 15000), cut: text.length > 15000, items };
 })()`;
 
-export function createBrowser({ send, log = () => {} }) {
+export function createBrowser({ send, recipes, log = () => {} }) {
   const byTab = new Map(); // convId -> webContents del <webview>
   const waiting = new Map(); // convId -> [resolve]
 
@@ -77,6 +78,11 @@ export function createBrowser({ send, log = () => {} }) {
     if (!r) throw new Error(`No encuentro el elemento [${ref}]: vuelve a leer la página con navegador_leer (los números cambian al cambiar la página).`);
     return { x: Math.round(r.x), y: Math.round(r.y) };
   }
+  function clickAt(wc, x, y) {
+    wc.sendInputEvent({ type: 'mouseMove', x, y });
+    wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  }
   async function debuggerShot(wc) {
     const dbg = wc.debugger;
     const mine = !dbg.isAttached();
@@ -101,7 +107,84 @@ export function createBrowser({ send, log = () => {} }) {
     wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
   }
 
+  // ----- Recetas (recetas.mjs): los pasos, sobre la página -----
+  // Un elemento por selector CSS o por su texto (texto=…): el primero que se ve
+  const FIND = `(q) => { const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+    const m = /^texto=([\\s\\S]+)$/.exec(q); if (!m) return [...document.querySelectorAll(q)].find(vis) || null;
+    const n = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase(); const t = n(m[1]);
+    const all = [...document.querySelectorAll('a, button, input, textarea, select, label, summary, [role], [contenteditable=true]')].filter(vis);
+    const names = (el) => [el.innerText, el.getAttribute('aria-label'), el.placeholder, el.title, /^(button|submit)$/.test(el.type) ? el.value : ''].map(n);
+    return all.find((el) => names(el).includes(t)) || all.find((el) => names(el).some((x) => x.includes(t))) || null; }`;
+  const inPage = async (wc, code) => {
+    const r = await wc.executeJavaScript(`(() => { try { return { v: (${code})() }; } catch (e) { return { error: String(e && e.message || e) }; } })()`, true);
+    if (r.error) throw new Error(r.error);
+    return r.v;
+  };
+  async function appear(wc, q, ms = 10000) {
+    for (const end = Date.now() + ms; ;) {
+      if (wc.isDestroyed()) throw new Error('Se ha cerrado el navegador.');
+      if (await inPage(wc, `() => !!(${FIND})(${JSON.stringify(q)})`)) return;
+      if (Date.now() > end) throw new Error('No aparece en la página.');
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  function driver(tab) {
+    const click = async (wc, q) => {
+      await appear(wc, q);
+      const { x, y } = await inPage(wc, `() => { const el = (${FIND})(${JSON.stringify(q)}); el.scrollIntoView({ block: 'center', inline: 'center' }); const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; }`);
+      clickAt(wc, x, y);
+      await new Promise((r) => setTimeout(r, 400));
+      await settle(wc, 8000);
+    };
+    return {
+      abrir: async ({ url }) => { const wc = await ensure(tab, url); if (wc.getURL() !== url) wc.loadURL(url).catch(() => {}); await settle(wc); },
+      esperar: async ({ en, segundos }) => { if (en) await appear(need(tab), en, (segundos || 10) * 1000); else await new Promise((r) => setTimeout(r, (segundos || 1) * 1000)); },
+      clic: ({ en }) => click(need(tab), en),
+      tecla: async ({ tecla }) => { const wc = need(tab); press(wc, tecla); await new Promise((r) => setTimeout(r, 300)); await settle(wc, 8000); },
+      escribir: async ({ en, valor, enviar }) => {
+        const wc = need(tab);
+        await appear(wc, en);
+        const pass = await inPage(wc, `() => { const el = (${FIND})(${JSON.stringify(en)}); if (el.type === 'password') return true; el.scrollIntoView({ block: 'center' }); el.focus();
+          if ('value' in el) el.select?.(); else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } return false; }`);
+        if (pass) throw Object.assign(new Error('Es un campo de contraseña: las recetas no los rellenan. Que el usuario inicie sesión en el navegador integrado.'), { known: true });
+        await wc.insertText(valor);
+        if (enviar) { press(wc, 'Enter'); await new Promise((r) => setTimeout(r, 400)); await settle(wc, 8000); }
+      },
+      extraer: async ({ en, atributo, todos, campos, max = 50 }) => {
+        const wc = need(tab);
+        await appear(wc, en);
+        return inPage(wc, `() => { const val = (el, a) => el ? String(a ? (el[a] ?? el.getAttribute(a) ?? '') : (el.innerText ?? el.textContent ?? '')).trim().slice(0, 4000) : null;
+          const q = ${JSON.stringify(en)}, at = ${JSON.stringify(atributo || '')}, f = ${JSON.stringify(campos || null)};
+          const one = (el) => f ? Object.fromEntries(Object.entries(f).map(([k, s]) => { const i = s.lastIndexOf('@'); const css = i >= 0 ? s.slice(0, i) : s; return [k, val(css ? el.querySelector(css) : el, i >= 0 ? s.slice(i + 1) : '')]; })) : val(el, at);
+          if (!${!!todos}) return one((${FIND})(q));
+          return [...document.querySelectorAll(q)].map(one).filter((v) => v && (typeof v === 'string' || Object.values(v).some(Boolean))).slice(0, ${Number(max)}); }`);
+      },
+    };
+  }
+  const busy = new Set();
+  async function runRecipe(tab, name, values) {
+    if (busy.has(tab)) throw new Error('Ya hay una receta en marcha en esta pestaña.');
+    busy.add(tab);
+    try { return await recipes.run(name, values, driver(tab)); } finally { busy.delete(tab); }
+  }
+
   const tools = [
+    {
+      name: 'navegador_receta',
+      description: 'Recetas del navegador integrado: recorridos que se repiten (abrir, escribir, pulsar, extraer datos) guardados para lanzarlos de una vez, sin leer la página paso a paso. accion «listar», «ejecutar» (con nombre y parametros) o «guardar» (con receta; hazlo si el usuario lo pide, después de comprobar el recorrido, y sin contraseñas ni datos personales dentro: usa {{parametro}}).',
+      shape: {
+        accion: z.enum(['listar', 'ejecutar', 'guardar']),
+        nombre: z.string().optional().describe('Minúsculas, números y guiones'),
+        parametros: z.record(z.string(), z.string()).optional().describe('ejecutar: sus valores; guardar: qué es cada uno'),
+        descripcion: z.string().max(200).optional(),
+        pasos: z.array(STEP).optional().describe('Para guardar. El primero, «abrir»'),
+      },
+      run: async ({ accion, nombre, parametros, descripcion, pasos }, { tab }) => {
+        if (accion === 'listar') return text(recipes.list().map((r) => `${r.nombre}: ${r.descripcion} (parámetros: ${Object.keys(r.parametros).join(', ') || 'ninguno'})`).join('\n'));
+        if (accion === 'guardar') return text(`Guardada la receta «${recipes.save({ nombre, descripcion, parametros, pasos }).nombre}».`);
+        return text(JSON.stringify(await runRecipe(tab, nombre, parametros), null, 2).slice(0, 20000));
+      },
+    },
     {
       name: 'navegador_abrir',
       description: 'Abre una dirección web en el navegador integrado del panel lateral de esta pestaña de Claude Assistant (el usuario lo ve). Tiene su propia sesión: si el usuario ha iniciado sesión en una web ahí, sigue dentro. Después usa navegador_leer para ver la página.',
@@ -131,9 +214,7 @@ export function createBrowser({ send, log = () => {} }) {
       run: async ({ ref }, { tab }) => {
         const wc = need(tab);
         const { x, y } = await refCenter(wc, ref);
-        wc.sendInputEvent({ type: 'mouseMove', x, y });
-        wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-        wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        clickAt(wc, x, y);
         await new Promise((r) => setTimeout(r, 400));
         await settle(wc, 8000);
         return text(`Pulsado [${ref}]. Ahora: ${where(wc)}`);
@@ -201,5 +282,5 @@ export function createBrowser({ send, log = () => {} }) {
     guest.on('render-process-gone', (_e, d) => log(`navegador: ${d.reason}`));
   }
 
-  return { attach, tools, guestCreated, isWebUrl: (u) => WEB_URL.test(String(u || '')) };
+  return { attach, tools, runRecipe, guestCreated, isWebUrl: (u) => WEB_URL.test(String(u || '')) };
 }
