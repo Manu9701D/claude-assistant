@@ -3,6 +3,7 @@
 //   node tools/dev.cjs restart                 reiniciarla con los cambios, conservando sus pestañas
 //   node tools/dev.cjs stop                    cerrarla
 //   node tools/dev.cjs status
+// Se abre minimizada en la barra de tareas, para no taparte lo que estés haciendo.
 // Escucha CDP en un puerto libre (lo apunta en DevToolsActivePort); tools/cdp.cjs lo usa para inspeccionarla.
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -25,7 +26,7 @@ async function start() {
   syncConfig(flags.includes('--sync-config'));
   const since = Date.now();
   const out = fs.openSync(path.join(DEV_DATA, 'app.log'), 'w');
-  spawn(EXE, [DEV_DIR, '--remote-debugging-port=0'], { env: appEnv('dev'), detached: true, stdio: ['ignore', out, out] }).unref();
+  spawn(EXE, [DEV_DIR, '--remote-debugging-port=0', '--minimized'], { env: appEnv('dev'), detached: true, stdio: ['ignore', out, out] }).unref();
   if (await waitReady(DEV_DATA, since)) console.log(`App de pruebas abierta (CDP en el puerto ${devtoolsPort()}).`);
   else fail('La app de pruebas no ha llegado a arrancar.');
 }

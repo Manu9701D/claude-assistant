@@ -66,7 +66,11 @@ async function isSecondary(page) {
     else console.log(JSON.stringify(r.result.value, null, 2) ?? String(r.result.description));
   } else if (cmd === 'shot') {
     const file = path.resolve(arg || path.join(os.tmpdir(), 'captura.png'));
+    // Minimizada (como se abre la app de pruebas) no pinta y la captura no acabaría nunca: el screencast la despierta
+    await call('Page.enable', {});
+    await call('Page.startScreencast', { format: 'png' });
     const r = await call('Page.captureScreenshot', { format: 'png' });
+    await call('Page.stopScreencast', {});
     fs.writeFileSync(file, Buffer.from(r.result.data, 'base64'));
     console.log(file);
   } else if (cmd === 'key') {

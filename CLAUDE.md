@@ -7,7 +7,7 @@ Se mejora **Claude Assistant**, la app Electron desde la que probablemente corre
 - `C:\Users\mnldz\claude-assistant` (`main`): la app en uso. Solo cambia con `tools/apply.cjs`.
 
 ## Flujo
-1. Edita en dev → `node tools/dev.cjs start` abre la app de pruebas («Claude Assistant (pruebas)», con datos propios). No la cierres sin motivo.
+1. Edita en dev → `node tools/dev.cjs start` abre la app de pruebas («Claude Assistant (pruebas)», con datos propios), minimizada en la barra de tareas (`--minimized`) para no tapar al usuario; `cdp.cjs` funciona igual. No la cierres sin motivo.
 2. `node tools/dev.cjs restart` para ver cada cambio (reabre sus pestañas).
 3. Comprueba antes de decir que está hecho: `node tools/cdp.cjs shot` (captura → Read) y `node tools/cdp.cjs eval "<js>"` (admite promesas; p. ej. `state.convs`, `state.tabs`, `openSession({ presetId })`). Con `--secundaria`, la ventana sacada arrastrando una pestaña (`owner` en `main.mjs` dice qué ventana muestra cada pestaña).
 - En un Mac de la red (hace falta el alias `mac` en `~/.ssh/config` y la clave autorizada allí; ahora no hay ninguno conectado): `node tools/mac.cjs start|restart|stop` copia la fuente limpia a `~/claude-assistant-pruebas` y la abre allí; `node tools/cdp.cjs --mac shot|eval`. Si cambia la IP del Mac, actualiza el alias.
@@ -18,8 +18,8 @@ Se mejora **Claude Assistant**, la app Electron desde la que probablemente corre
 ## Reglas
 1. Nunca cierres ni mates la app en uso (nada de `Stop-Process`/`taskkill` sobre `Claude Assistant.exe`). La de pruebas, solo con `dev.cjs stop`.
 2. No edites `C:\Users\mnldz\claude-assistant` ni `%APPDATA%\claude-assistant\config.json`: la app los sobrescribe. Para presets, `DEFAULT_PRESETS` en `personal.mjs` (sin seguimiento en git; se siembran una vez, ver `presetsSeeded`). Los datos personales (presets, accesos) van en `personal.mjs`, nunca en el código: `tools/build-linux.cjs` hace copias para otros sin él.
-3. `node_modules` de dev es un junction al de main: antes de tocar dependencias, `cmd /c rmdir node_modules` + `npm install`.
-4. `runtime\Claude Assistant.exe` es compartido. Regenerarlo (`node tools/make-exe.cjs` o `npx electron tools/make-icon.cjs` si cambia `renderer/spark.js`) exige cerrar la app: lo hace el usuario.
+3. `node_modules` de dev es una copia propia (si volviera a ser un junction al de main: `cmd /c rmdir node_modules` + `npm install`). `npm install` no descarga el binario de Electron: lo hace `make-exe.cjs`.
+4. `runtime\Claude Assistant.exe` es compartido. Regenerarlo (`node tools/make-exe.cjs` o `npx electron tools/make-icon.cjs` si cambia `renderer/spark.js`) exige cerrar la app: lo hace el usuario. Para probar antes otro Electron, `make-exe.cjs` en dev crea `claude-assistant-dev\runtime`, sin tocar el compartido (`dev.cjs start` abre siempre el compartido: hay que lanzar ese `.exe` a mano, con los mismos argumentos).
 
 ## La app
 Cada pestaña es el `claude` interactivo de la terminal (node-pty), visto como chat. **El objetivo es parecerse lo más posible a la terminal de Claude Code.**
@@ -45,6 +45,7 @@ Cada pestaña es el `claude` interactivo de la terminal (node-pty), visto como c
   - Avisos de Claude Code sin hook (confianza, MCP nuevos, `/model`, `/theme`…): `watchDialog` (terminal.js) los lee de la pantalla con `readDialog` (`renderer/dialog.js`) y salen como tarjeta (`screenAsks`), explicada en español por `explainDialog` (`renderer/avisos.js`: añade ahí los avisos nuevos; se contesta buscando el texto original de la opción); las carpetas del preset (`dirs` de `terminalCommand`) se aceptan solas (`presetDir`), y si no se puede sale la tarjeta; mientras, `conv.asking` retiene la cola. Con una versión nueva de Claude Code, repasa `SCREEN` (p. ej. el paso final de `/rewind` cambió de frase en la 2.1.355).
   - Nada se teclea en la terminal a la vez que otra cosa: los mensajes van por `send` y los `/model` y `/effort` de los selectores por `command` (termchat); si no, acaban en la misma línea. En la interfaz, espera con `api.wait` (los temporizadores se frenan con la ventana oculta) y devuelve texto al cuadro con `putInput` (vale para pestañas que no están a la vista).
   - Pruebas: `npm test` (`tests/`, termchat con transcripciones de ejemplo y mcp-http).
+- Radar de mejoras: tarea programada diaria con este preset; instrucciones en `tools/radar.md`, datos sin gastar plan con `tools/radar.cjs` (`tests/radar.test.mjs`). Ideas numeradas (R-001…) en `%APPDATA%\claude-assistant\radar\ideas.md`: si el usuario pide una, léela ahí y actualiza su estado al acabar. `radar.cjs enviar` manda las propuestas (su frase `Móvil:`) por SSH al servidor de `Documents\asistente-movil` (acceso en su `tools/servidor.env`), y `mejoras()` de su `servidor/resumen.mjs` las añade al resumen de la mañana.
 - `jobhelper.ps1`: Job Object por pestaña (Windows); `unix-jobs.mjs`: lo mismo en Linux (scope de systemd) y macOS (grupo de procesos). `terminal/`: versión de terminal (`ca.ps1` en Windows, `ca`/`ca.mjs` en Linux y macOS). `tools/`: dev, cdp, apply, watchdog, common, make-exe, make-icon, build-linux (AppImage + rpm en Docker, ver `LEEME-linux.md`).
 - Multiplataforma: lo de Windows va tras `IS_WIN` (main) o `.only-win` / `IS_WIN` (interfaz); lo de macOS, tras `IS_MAC` (en la interfaz, `K()` pasa `Ctrl+` a `⌘` en los atajos de la app; en `accounts.mjs`, las credenciales van al Llavero). Copias: `build-linux.cjs` y `build-mac.cjs` (o la acción de GitHub), con la fuente limpia de `build-src.cjs`. `setup:check` + `#setup` en app.js: puesta a punto del primer arranque (`setupDone`).
 - Automejora de las copias para otros: `boot.mjs` es su `main` (lo pone `build-src.cjs`) y arranca `<datos>/mejoras/aplicada` o la instalada, con vuelta sola a la original si falla; `mejoras.mjs` siembra el preset «Mejorar Claude Assistant» (`selfPreset`) y prepara la copia editable `<datos>/mejoras/app` con git; `mejorar/` (`CLAUDE.md` del preset y `ca`/`herramienta.mjs`) va dentro de esa copia. Pruebas en Macs virtuales: `.github/workflows/probar-mac.yml` (rama `prueba-mac`) con `tools/mac-smoke.cjs` y `tools/mac-automejora.cjs`.
@@ -57,4 +58,4 @@ Cada pestaña es el `claude` interactivo de la terminal (node-pty), visto como c
 - La ventana, maximizada (`config.startWindow`); sin modo de pantalla completa ni F11.
 - Al abrir, pestaña limpia: solo se reabren las pestañas al reiniciar para aplicar cambios.
 - Sin mensajes de arranque automáticos en los presets.
-- Nada que gaste suscripción por su cuenta (p. ej. resúmenes automáticos).
+- Nada que gaste suscripción por su cuenta (p. ej. resúmenes automáticos), salvo el radar de mejoras diario, pedido expresamente.

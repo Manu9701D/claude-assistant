@@ -295,6 +295,8 @@ function applyStartWindow(w) {
   if (config.startWindow === 'max') w.maximize();
   else if (w.isMaximized()) w.unmaximize();
 }
+// La app de pruebas (tools/dev.cjs) se abre minimizada en la barra de tareas, sin quitar el foco a nadie
+const startMinimized = process.argv.includes('--minimized');
 // Tamaño para una ventana nueva a partir de otra: el que tiene sin maximizar
 const normalSize = (w) => { const { width, height } = w.getNormalBounds(); return [width, height]; };
 
@@ -329,6 +331,11 @@ function createWindow(bounds) {
     win = w;
     // Arrancada en la bandeja, al mostrarla por primera vez (maximizarla antes la enseñaría)
     if (startHidden) w.once('show', () => applyStartWindow(w));
+    else if (startMinimized) onceReadyToShow(w, () => {
+      // minimize() a secas la deja activa y se lleva el teclado: antes se muestra, transparente y sin foco
+      w.setOpacity(0); w.showInactive(); w.minimize(); w.setOpacity(1);
+      w.once('restore', () => applyStartWindow(w));
+    });
     else onceReadyToShow(w, () => { applyStartWindow(w); w.show(); });
     w.on('close', (e) => {
       if (!quitting) { e.preventDefault(); w.hide(); }
