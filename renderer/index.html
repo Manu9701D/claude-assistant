@@ -48,11 +48,7 @@
     <button id="tb-settings" class="tb-btn no-drag" title="Configuración (Ctrl+,)">
       <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/><circle cx="10" cy="10" r="5.3"/></svg>
     </button>
-    <div class="tb-controls"><!-- los de pantalla completa: ahí Windows no pinta los suyos -->
-      <button data-win="min" class="no-drag" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
-      <button data-win="full" class="no-drag" title="Salir de pantalla completa (F11)"><svg viewBox="0 0 10 10"><path d="M.5 2.5h7v7h-7zM2.5 2.5v-2h7v7h-2"/></svg></button>
-      <button data-win="close" class="no-drag" title="Cerrar"><svg viewBox="0 0 10 10"><path d="m0 0 10 10M10 0 0 10"/></svg></button>
-    </div>
+    <div class="tb-controls"></div>
   </header>
 
   <div id="shell">
@@ -538,9 +534,8 @@
             <div class="segmented">
               <label><input type="radio" name="startWindow" value="window"><span>Ventana</span></label>
               <label><input type="radio" name="startWindow" value="max"><span>Maximizada</span></label>
-              <label><input type="radio" name="startWindow" value="full"><span>Pantalla completa</span></label>
             </div>
-            <span class="field-help">Pantalla completa tapa también la barra de tareas. <span class="full-key">F11</span> entra y sale en cualquier momento.</span>
+            <span class="field-help">Maximizada ocupa toda la pantalla y deja a la vista la barra de tareas.</span>
           </div>
           <label class="switch-row">
             <span><span class="field-label">Iniciar con el sistema</span><span class="field-help">Arranca minimizada en la <span class="os-tray">bandeja del sistema</span>.</span></span>

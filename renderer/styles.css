@@ -218,13 +218,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .tb-btn:hover { background: var(--raised); color: var(--text); }
 .tb-fill { flex: 1; min-width: 24px; height: 100%; } /* zona de arrastre */
 .tb-controls { width: 142px; flex: none; height: 100%; } /* hueco de los botones de Windows */
-.tb-controls button { display: none; }
-html:not([data-os="darwin"]) .is-full .tb-controls { display: flex; width: 142px; }
-html:not([data-os="darwin"]) .is-full.split-left .tb-controls { display: none; }
-.is-full .tb-controls button { display: grid; place-items: center; flex: 1; height: 100%; color: var(--text-2); transition: background .12s, color .12s; }
-.is-full .tb-controls button svg { width: 10px; height: 10px; stroke-width: 1; }
-.is-full .tb-controls button:hover { background: var(--raised); }
-.is-full .tb-controls [data-win="close"]:hover { background: #c42b1c; color: #fff; }
 /* macOS: el semáforo va a la izquierda (salvo en la mitad derecha de una ventana dividida) y no hay botones a la derecha */
 html[data-os="darwin"] body:not(.is-pane) #titlebar { padding-left: 74px; }
 html[data-os="darwin"] .tb-controls { width: 6px; }

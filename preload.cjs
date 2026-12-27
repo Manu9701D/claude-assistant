@@ -112,8 +112,6 @@ contextBridge.exposeInMainWorld('api', {
   cancelJob: (encId) => ipcRenderer.invoke('team:cancel', encId),
   onTakeTab: on('ui:take-tab'),
   onSplit: on('ui:split'),
-  onFull: on('ui:full'),
-  winControl: (what) => ipcRenderer.send('win:control', what),
   setSplit: (fraction, done) => ipcRenderer.send('split:set', fraction, done),
   joinSplit: () => ipcRenderer.send('split:join'),
   onJoin: on('ui:join'),

@@ -102,7 +102,7 @@ const DEFAULTS = {
   voiceTalk: false,        // modo conversación: lee la respuesta en voz alta y vuelve a escuchar (ver tts.mjs)
   whatsappView: 'hidden',  // ventana de WhatsApp en segundo plano: 'hidden' | 'second' (se ve en la segunda pantalla, sin foco)
   autoStart: true,
-  startWindow: 'window',   // cómo se abre la ventana principal: 'window' | 'max' (maximizada) | 'full' (pantalla completa)
+  startWindow: 'window',   // cómo se abre la ventana principal: 'window' | 'max' (maximizada)
   claudePath: '',          // vacío = el Claude Code que trae el SDK
   systemPrompt: '',
   theme: 'system',         // 'system' | 'light' | 'dark'
@@ -290,32 +290,13 @@ function onceReadyToShow(w, fn) {
   if (process.platform === 'linux') w.webContents.once('did-finish-load', () => setTimeout(go, 200));
 }
 
-// ---------- Pantalla completa (F11) y cómo se abre la ventana (config.startWindow) ----------
-// macOS: la «simple», que no crea otro escritorio (ocultar una ventana con la nativa deja la pantalla en negro)
-const isFull = (w) => w.isFullScreen() || (IS_MAC && w.isSimpleFullScreen());
-function setFull(w, on) {
-  if (isFull(w) === on) return;
-  if (IS_MAC && !w.isFullScreen()) w.setSimpleFullScreen(on);
-  else w.setFullScreen(on);
-}
+// Cómo se abre la ventana principal (config.startWindow)
 function applyStartWindow(w) {
-  const mode = config.startWindow;
-  setFull(w, mode === 'full');
-  if (mode === 'max') w.maximize();
-  else if (mode !== 'full' && w.isMaximized()) w.unmaximize();
+  if (config.startWindow === 'max') w.maximize();
+  else if (w.isMaximized()) w.unmaximize();
 }
-// Tamaño para una ventana nueva a partir de otra: el que tiene sin maximizar ni pantalla completa
+// Tamaño para una ventana nueva a partir de otra: el que tiene sin maximizar
 const normalSize = (w) => { const { width, height } = w.getNormalBounds(); return [width, height]; };
-// F11 (⌃⌘F en macOS) con el foco en cualquier parte de la ventana: la interfaz, la mitad derecha o una vista previa
-app.on('web-contents-created', (_e, wc) => wc.on('before-input-event', (ev, input) => {
-  if (input.type !== 'keyDown' || input.isAutoRepeat) return;
-  if (!(IS_MAC ? input.control && input.meta && input.key.toLowerCase() === 'f' : input.key === 'F11' && !input.control && !input.alt && !input.shift && !input.meta)) return;
-  const top = wc.hostWebContents || wc;
-  const w = hostOf(paneOf.get(top.id) || BrowserWindow.fromWebContents(top));
-  if (!w || !appWins.has(w)) return;
-  ev.preventDefault();
-  setFull(w, !isFull(w));
-}));
 
 function createWindow(bounds) {
   nativeTheme.themeSource = config.theme || 'system';
@@ -346,7 +327,7 @@ function createWindow(bounds) {
   w.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   if (!win) {
     win = w;
-    // Arrancada en la bandeja, al mostrarla por primera vez (maximizar o la pantalla completa la enseñarían)
+    // Arrancada en la bandeja, al mostrarla por primera vez (maximizarla antes la enseñaría)
     if (startHidden) w.once('show', () => applyStartWindow(w));
     else onceReadyToShow(w, () => { applyStartWindow(w); w.show(); });
     w.on('close', (e) => {
@@ -366,11 +347,6 @@ function createWindow(bounds) {
       appWins.delete(w); // desde aquí ya no recibe nada
     });
   }
-  // En pantalla completa Windows quita sus botones: la interfaz pone los suyos
-  const sayFull = (on) => { for (const x of [w, w.pane]) post(x, 'ui:full', on); }; // en los eventos, isFullScreen() aún da lo anterior
-  w.on('enter-full-screen', () => sayFull(true));
-  w.on('leave-full-screen', () => sayFull(false));
-  w.webContents.on('did-finish-load', () => sayFull(isFull(w)));
   w.on('closed', () => { appWins.delete(w); winTabs.delete(w); winAccount.delete(w); winTint.delete(w); shareWaiting(); });
   // Enlaces externos al navegador, nunca dentro de la app
   w.webContents.setWindowOpenHandler(({ url }) => {
@@ -411,7 +387,7 @@ class Pane extends EventEmitter {
     this.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { pane: '1' } });
     this.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
     this.webContents.on('will-navigate', (e, url) => { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); });
-    this.webContents.on('did-finish-load', () => { this.webContents.focus(); post(this, 'ui:full', isFull(host)); });
+    this.webContents.on('did-finish-load', () => this.webContents.focus());
   }
   place() {
     const [width, height] = this.host.getContentSize();
@@ -1899,7 +1875,7 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
     post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x, draft, panel: conv && tabPanels.get(conv.id) });
     target.focus();
   } else if (alone && !from.host) {
-    if (isFull(from)) return null;
+    if (from.isMaximized()) from.unmaximize();
     from.setPosition(p.x - TAB_GRAB.x, p.y - TAB_GRAB.y);
     return null;
   } else {
@@ -1916,13 +1892,6 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
   if (from !== win && alone) setImmediate(() => from.close());
   return 'moved';
 });
-// Botones propios de la barra de título en pantalla completa
-ipcMain.on('win:control', (e, what) => {
-  const w = hostOf(senderWin(e));
-  if (what === 'min') w.minimize();
-  else if (what === 'full') setFull(w, false);
-  else if (what === 'close') w.close();
-});
 ipcMain.handle('win:close', (e) => { const w = senderWin(e); if (w !== win) w.close(); });
 
 // ---------- Dividir: dos ventanas lado a lado ----------
@@ -1932,7 +1901,7 @@ function tileWindows(ws, area) {
   const width = Math.floor(area.width / ws.length);
   ws.forEach((w, i) => {
     if (w.isMinimized()) w.restore();
-    setFull(w, false);
+    if (w.isFullScreen()) w.setFullScreen(false);
     if (w.isMaximized()) w.unmaximize();
     w.setBounds({ x: area.x + i * width, y: area.y, width: i === ws.length - 1 ? area.width - i * width : width, height: area.height });
     w.show();
@@ -2545,7 +2514,7 @@ ipcMain.handle('config:set', (e, patch) => {
   if (oauthToken) config.secrets.oauthToken = encrypt(oauthToken.trim());
   if (clearApiKey) delete config.secrets.apiKey;
   if (clearOauthToken) delete config.secrets.oauthToken;
-  if (!['window', 'max', 'full'].includes(config.startWindow)) config.startWindow = 'window';
+  if (config.startWindow !== 'max') config.startWindow = 'window';
   saveConfig();
   applyTheme();
   if (config.startWindow !== startWindow && win.isVisible()) applyStartWindow(win); // se ve al momento
