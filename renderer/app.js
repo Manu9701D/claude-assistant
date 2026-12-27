@@ -4296,6 +4296,7 @@ function showHelp() {
     ['App', [
       [K('Ctrl+,'), 'Configuración'],
       [K('Ctrl++ / Ctrl+- / Ctrl+0'), IS_MAC ? 'Zoom de la interfaz (también pellizcando en el trackpad)' : 'Zoom de la interfaz (también Ctrl + rueda)'],
+      [IS_MAC ? '⌃⌘F' : 'F11', 'Entrar o salir de pantalla completa'],
       ['F1', 'Esta lista de atajos'],
     ]],
     [IS_WIN ? 'En todo Windows' : 'En todo el sistema', [
@@ -4359,6 +4360,8 @@ async function openSettings(tab = 'general') {
   if (!cfg.compactWindow) form.compactWindow.value = ''; // vacío: el máximo del modelo
   for (const k of ['theme', 'effort', 'permissionMode', 'authMode']) form[k].value = cfg[k] ?? '';
   form.autoStart.checked = !!cfg.autoStart;
+  form.startWindow.value = cfg.startWindow || 'window';
+  if (IS_MAC) $('.full-key').textContent = '⌃⌘F';
   const nt = { done: true, ask: true, scheduled: true, sound: true, ...cfg.notify };
   form.notifyDone.checked = nt.done;
   form.notifyAsk.checked = nt.ask;
@@ -4629,6 +4632,7 @@ form.addEventListener('submit', async (e) => {
     claudePath: form.claudePath.value.trim(),
     hotkey: form.hotkey.value.trim(),
     autoStart: form.autoStart.checked,
+    startWindow: form.startWindow.value,
     notify: { done: form.notifyDone.checked, ask: form.notifyAsk.checked, scheduled: form.notifyScheduled.checked, sound: form.notifySound.checked },
     voiceHotkey: form.voiceHotkey.value.trim(),
     voicePreset: form.voicePreset.value,
@@ -6697,6 +6701,9 @@ api.onSplit(({ fraction }) => {
   document.body.classList.toggle('split-left', !!fraction);
   document.documentElement.style.setProperty('--split', fraction || 1);
 });
+
+api.onFull((full) => document.body.classList.toggle('is-full', !!full));
+$('.tb-controls').addEventListener('click', (e) => { const b = e.target.closest('[data-win]'); if (b) api.winControl(b.dataset.win); });
 
 // Lo que hay a medio escribir en una pestaña, para que se vaya con ella a otra ventana
 function draftOf(id) {

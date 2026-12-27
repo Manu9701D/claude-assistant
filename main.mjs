@@ -102,6 +102,7 @@ const DEFAULTS = {
   voiceTalk: false,        // modo conversación: lee la respuesta en voz alta y vuelve a escuchar (ver tts.mjs)
   whatsappView: 'hidden',  // ventana de WhatsApp en segundo plano: 'hidden' | 'second' (se ve en la segunda pantalla, sin foco)
   autoStart: true,
+  startWindow: 'window',   // cómo se abre la ventana principal: 'window' | 'max' (maximizada) | 'full' (pantalla completa)
   claudePath: '',          // vacío = el Claude Code que trae el SDK
   systemPrompt: '',
   theme: 'system',         // 'system' | 'light' | 'dark'
@@ -289,6 +290,33 @@ function onceReadyToShow(w, fn) {
   if (process.platform === 'linux') w.webContents.once('did-finish-load', () => setTimeout(go, 200));
 }
 
+// ---------- Pantalla completa (F11) y cómo se abre la ventana (config.startWindow) ----------
+// macOS: la «simple», que no crea otro escritorio (ocultar una ventana con la nativa deja la pantalla en negro)
+const isFull = (w) => w.isFullScreen() || (IS_MAC && w.isSimpleFullScreen());
+function setFull(w, on) {
+  if (isFull(w) === on) return;
+  if (IS_MAC && !w.isFullScreen()) w.setSimpleFullScreen(on);
+  else w.setFullScreen(on);
+}
+function applyStartWindow(w) {
+  const mode = config.startWindow;
+  setFull(w, mode === 'full');
+  if (mode === 'max') w.maximize();
+  else if (mode !== 'full' && w.isMaximized()) w.unmaximize();
+}
+// Tamaño para una ventana nueva a partir de otra: el que tiene sin maximizar ni pantalla completa
+const normalSize = (w) => { const { width, height } = w.getNormalBounds(); return [width, height]; };
+// F11 (⌃⌘F en macOS) con el foco en cualquier parte de la ventana: la interfaz, la mitad derecha o una vista previa
+app.on('web-contents-created', (_e, wc) => wc.on('before-input-event', (ev, input) => {
+  if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+  if (!(IS_MAC ? input.control && input.meta && input.key.toLowerCase() === 'f' : input.key === 'F11' && !input.control && !input.alt && !input.shift && !input.meta)) return;
+  const top = wc.hostWebContents || wc;
+  const w = hostOf(paneOf.get(top.id) || BrowserWindow.fromWebContents(top));
+  if (!w || !appWins.has(w)) return;
+  ev.preventDefault();
+  setFull(w, !isFull(w));
+}));
+
 function createWindow(bounds) {
   nativeTheme.themeSource = config.theme || 'system';
   const t = titlebarFor(null);
@@ -318,7 +346,9 @@ function createWindow(bounds) {
   w.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   if (!win) {
     win = w;
-    onceReadyToShow(w, () => { if (!startHidden) w.show(); });
+    // Arrancada en la bandeja, al mostrarla por primera vez (maximizar o la pantalla completa la enseñarían)
+    if (startHidden) w.once('show', () => applyStartWindow(w));
+    else onceReadyToShow(w, () => { applyStartWindow(w); w.show(); });
     w.on('close', (e) => {
       if (!quitting) { e.preventDefault(); w.hide(); }
     });
@@ -336,6 +366,11 @@ function createWindow(bounds) {
       appWins.delete(w); // desde aquí ya no recibe nada
     });
   }
+  // En pantalla completa Windows quita sus botones: la interfaz pone los suyos
+  const sayFull = (on) => { for (const x of [w, w.pane]) post(x, 'ui:full', on); }; // en los eventos, isFullScreen() aún da lo anterior
+  w.on('enter-full-screen', () => sayFull(true));
+  w.on('leave-full-screen', () => sayFull(false));
+  w.webContents.on('did-finish-load', () => sayFull(isFull(w)));
   w.on('closed', () => { appWins.delete(w); winTabs.delete(w); winAccount.delete(w); winTint.delete(w); shareWaiting(); });
   // Enlaces externos al navegador, nunca dentro de la app
   w.webContents.setWindowOpenHandler(({ url }) => {
@@ -376,7 +411,7 @@ class Pane extends EventEmitter {
     this.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { pane: '1' } });
     this.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
     this.webContents.on('will-navigate', (e, url) => { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); });
-    this.webContents.on('did-finish-load', () => this.webContents.focus());
+    this.webContents.on('did-finish-load', () => { this.webContents.focus(); post(this, 'ui:full', isFull(host)); });
   }
   place() {
     const [width, height] = this.host.getContentSize();
@@ -1864,10 +1899,11 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
     post(target, conv ? 'ui:take-tab' : 'ui:new-conv', { conv, x, draft, panel: conv && tabPanels.get(conv.id) });
     target.focus();
   } else if (alone && !from.host) {
+    if (isFull(from)) return null;
     from.setPosition(p.x - TAB_GRAB.x, p.y - TAB_GRAB.y);
     return null;
   } else {
-    const [width, height] = hostOf(from).getSize();
+    const [width, height] = normalSize(hostOf(from));
     if (id && draft) tabDrafts.set(id, draft);
     const nw = createWindow(WAYLAND && !at ? { width, height } : { x: p.x - TAB_GRAB.x, y: p.y - TAB_GRAB.y, width, height }); // en Wayland la coloca el compositor
     if (accountOfWin(from)) winAccount.set(nw, accountOfWin(from)); // con la misma cuenta
@@ -1880,6 +1916,13 @@ ipcMain.handle('tab:drop', async (e, id, { alone, at, over, draft } = {}) => {
   if (from !== win && alone) setImmediate(() => from.close());
   return 'moved';
 });
+// Botones propios de la barra de título en pantalla completa
+ipcMain.on('win:control', (e, what) => {
+  const w = hostOf(senderWin(e));
+  if (what === 'min') w.minimize();
+  else if (what === 'full') setFull(w, false);
+  else if (what === 'close') w.close();
+});
 ipcMain.handle('win:close', (e) => { const w = senderWin(e); if (w !== win) w.close(); });
 
 // ---------- Dividir: dos ventanas lado a lado ----------
@@ -1889,7 +1932,7 @@ function tileWindows(ws, area) {
   const width = Math.floor(area.width / ws.length);
   ws.forEach((w, i) => {
     if (w.isMinimized()) w.restore();
-    if (w.isFullScreen()) w.setFullScreen(false);
+    setFull(w, false);
     if (w.isMaximized()) w.unmaximize();
     w.setBounds({ x: area.x + i * width, y: area.y, width: i === ws.length - 1 ? area.width - i * width : width, height: area.height });
     w.show();
@@ -2489,6 +2532,7 @@ ipcMain.handle('config:get', () => publicConfig());
 ipcMain.handle('config:set', (e, patch) => {
   const { apiKey, oauthToken, clearApiKey, clearOauthToken, ...rest } = patch;
   const allowed = Object.keys(DEFAULTS).filter((k) => k !== 'secrets');
+  const startWindow = config.startWindow;
   const before = { compactWindow: config.compactWindow, hotkey: config.hotkey, voiceHotkey: config.voiceHotkey, shotHotkey: config.shotHotkey };
   for (const k of allowed) if (k in rest) config[k] = rest[k];
   if ('ext' in rest) config.ext = cleanExt(rest.ext);
@@ -2501,8 +2545,10 @@ ipcMain.handle('config:set', (e, patch) => {
   if (oauthToken) config.secrets.oauthToken = encrypt(oauthToken.trim());
   if (clearApiKey) delete config.secrets.apiKey;
   if (clearOauthToken) delete config.secrets.oauthToken;
+  if (!['window', 'max', 'full'].includes(config.startWindow)) config.startWindow = 'window';
   saveConfig();
   applyTheme();
+  if (config.startWindow !== startWindow && win.isVisible()) applyStartWindow(win); // se ve al momento
   // Solo se avisa de los atajos que se acaban de cambiar: uno que ya estaba ocupado (p. ej. en la app
   // de pruebas, por la app en uso) no debe salir cada vez que se guarda otra cosa
   const badKeys = registerHotkey().filter((k) => config[k] !== before[k]).map((k) => config[k]);
@@ -2584,7 +2630,7 @@ function newAccountWindow(key) {
   const acc = key && key !== accounts.activeKey() ? key : null;
   if (acc) accounts.profile(acc); // comprueba que se puede usar
   const [x, y] = win.getPosition();
-  const [width, height] = win.getSize();
+  const [width, height] = normalSize(win);
   const nw = createWindow({ x: x + 32, y: y + 32, width, height });
   if (acc) winAccount.set(nw, acc);
   refreshUsage(accKey(acc));
