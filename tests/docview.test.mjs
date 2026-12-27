@@ -8,6 +8,7 @@ import path from 'node:path';
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { createDocView, slideParts } from '../docview.mjs';
+import { sheetCells, tinted } from '../sheetstyle.mjs';
 import { decodeText, encodeText } from '../docedit.mjs';
 import { frontMatter, slugger } from '../mdview.mjs';
 
@@ -81,6 +82,64 @@ test('Excel: fechas a la española, ocultas fuera y recalculado con su formato',
   assert.equal((await save(f, { Uno: { A1: '45356' } })).ok, true);
   assert.equal(cell((await get('h.xlsx')).text, 'A1'), '05/03/2024');
 });
+// Un Excel mínimo hecho a mano, con formato
+async function styledBook() {
+  const zip = new JSZip();
+  const NS = 'http://schemas.openxmlformats.org';
+  const REL = `${NS}/officeDocument/2006/relationships`;
+  zip.file('[Content_Types].xml', `<Types xmlns="${NS}/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`);
+  zip.file('_rels/.rels', `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="r1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  zip.file('xl/workbook.xml', `<workbook xmlns="${NS}/spreadsheetml/2006/main" xmlns:r="${REL}"><sheets><sheet name="A &amp; B" sheetId="1" r:id="r1"/></sheets></workbook>`);
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="r1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`);
+  zip.file('xl/styles.xml', `<styleSheet xmlns="${NS}/spreadsheetml/2006/main"><fonts><font><sz val="10"/><name val="Arial"/></font><font><b val="1"/><i val="0"/><sz val="20"/><color rgb="00E0702E"/><name val="X;}&lt;/style&gt;"/></font></fonts>
+    <fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF112233"/></patternFill></fill></fills>
+    <borders><border/><border><left style="thin"><color rgb="FFBFBFBF"/></left><right/><top/><bottom style="medium"/></border></borders>
+    <cellXfs><xf fontId="0" fillId="0" borderId="0"/><xf fontId="1" fillId="0" borderId="0"><alignment horizontal="center" vertical="top" wrapText="1"/></xf><xf fontId="0" fillId="2" borderId="0"/><xf fontId="0" fillId="0" borderId="1"/></cellXfs></styleSheet>`);
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${NS}/spreadsheetml/2006/main"><dimension ref="A1:C4"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData>
+    <row r="1" ht="30" customHeight="1"><c r="A1" s="1" t="inlineStr"><is><t>Título</t></is></c><c r="B1" s="2"/></row><row r="2"><c r="A2"><v>1</v></c><c r="B2" s="3"><v>2</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Un título largo que sigue por las de al lado</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>Un título largo con la de al lado ocupada</t></is></c><c r="B4"><v>1</v></c></row></sheetData></worksheet>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+test('Excel: letra, colores, bordes, alineación y celdas vacías con formato', async () => {
+  const f = put('estilo.xlsx', await styledBook());
+  const { text } = await get('estilo.xlsx');
+  const rule = (a) => { const k = new RegExp(`<td data-a="${a}"[^>]* class="(?:n )?(x\\d+)"`).exec(text)?.[1]; return k && new RegExp(`td\\.${k}\\{([^}]*)\\}`).exec(text)[1]; };
+  assert.equal(cell(text, 'A1'), 'Título');
+  for (const css of ['font-weight:600', 'color:#E0702E', 'font-size:26px', 'text-align:center', 'vertical-align:top', 'white-space:pre-wrap']) assert.ok(rule('A1').includes(css), css);
+  assert.doesNotMatch(rule('A1'), /italic/);
+  assert.doesNotMatch(text, /X;\}/); // el nombre de la letra no se sale de la regla
+  assert.match(rule('B1'), /background:#112233/);
+  assert.match(rule('A2'), /border-right:1px solid #BFBFBF/); // la raya izquierda de B2
+  assert.match(rule('B2'), /border-bottom:2px solid #000000/);
+  assert.match(text, /<td data-a="A3"[^>]* sp"/); // se extiende sobre B3, C3… vacías
+  assert.doesNotMatch(text, /<td data-a="A4"[^>]* sp"/);
+  assert.match(text, /class="sheet on nogrid"/);
+  assert.match(text, /<tr style="height:40px">/);
+  assert.equal((await save(f, { 'A & B': { A1: 'Otro' } })).ok, true);
+  const again = (await get('estilo.xlsx')).text;
+  assert.equal(cell(again, 'A1'), 'Otro');
+  assert.match(again, /color:#E0702E/);
+});
+test('Excel: estilos de fila y columna, y tonos del tema', () => {
+  const s = sheetCells('<x:worksheet><x:cols><x:col min="2" max="3" style="4"/></x:cols><x:sheetData><x:row r="2" s="7" customFormat="1"><x:c s="5"/><x:c r="C2"/></x:row></x:sheetData></x:worksheet>', 10);
+  assert.deepEqual([s.at(0, 0), s.at(0, 1), s.at(1, 0), s.at(1, 1), s.at(1, 2), s.at(5, 2)], [0, 4, 5, 7, 0, 4]);
+  assert.deepEqual([tinted('000000', 0.5), tinted('FFFFFF', -0.5), tinted('4472C4', 0)], ['808080', '808080', '4472C4']);
+});
+test('un Excel a medio guardar: se espera a que esté entero, sin error', async () => {
+  const data = await styledBook();
+  const f = put('medio.xlsx', data.subarray(0, 700));
+  const was = errors.length;
+  let done = false;
+  const p = get('medio.xlsx').then((r) => { done = true; return r; });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(done, false);
+  fs.writeFileSync(f, data);
+  assert.equal(cell((await p).text, 'A1'), 'Título');
+  assert.equal(errors.length, was);
+  // Cortado y quieto: está dañado, y se dice
+  put('cortado.xlsx', data.subarray(0, 700));
+  assert.match((await get('cortado.xlsx')).text, /No se ha podido leer cortado\.xlsx/);
+});
+
 test('PowerPoint: orden de la presentación, sin las ocultas, título y saltos de línea', async () => {
   const zip = new JSZip();
   const sp = (type, ...ps) => `<p:sp><p:nvPr>${type ? `<p:ph type="${type}"/>` : ''}</p:nvPr>${ps.map((p) => `<a:p><a:r><a:t>${p}</a:t></a:r></a:p>`).join('')}</p:sp>`;

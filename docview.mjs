@@ -22,6 +22,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { patchDocx, patchXlsx, patchCsv, sniffCsv, decodeText, encodeText, decodeXml } from './docedit.mjs';
 import { evaluator, formatValue, localFormat, errorText } from './formulas.mjs';
 import { markdownParts, libFile } from './mdview.mjs';
+import { sheetStyles } from './sheetstyle.mjs';
 
 const IS_WIN = process.platform === 'win32';
 const MAX_ROWS = 3000;
@@ -96,7 +97,7 @@ td.cur { outline: 2px solid var(--sel); outline-offset: -2px; }
 td:not(.rn) { cursor: cell; }
 th:not(.rn) { min-width: 64px; }
 td.editing { padding: 0; overflow: visible; }
-.cell-in { display: block; width: 100%; min-width: 100%; height: 21px; border: 0; outline: none; padding: 3px 7px; font: inherit; color: inherit; background: var(--paper); }
+.cell-in { display: block; width: 100%; min-width: 100%; min-height: 21px; border: 0; outline: none; padding: 3px 7px; font: inherit; color: inherit; text-align: inherit; background: inherit; }
 td.pend { color: var(--muted); font-style: italic; }
 .edbar { bottom: 48px; }
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-top: 1px solid var(--line); background: var(--head); flex: none; overflow-x: auto; }
@@ -104,6 +105,14 @@ td.pend { color: var(--muted); font-style: italic; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--sel); background: var(--paper); }
 .tabs .hid { margin-left: auto; align-self: center; padding: 0 6px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 .more { padding: 10px 14px; color: var(--muted); }
+`;
+
+// Con el formato del Excel (sheetstyle.mjs): lo que no dice otra cosa va abajo, como allí
+const STYLED_CSS = `
+tbody td { vertical-align: bottom; } td.rn { vertical-align: middle; }
+.nogrid td:not(.rn) { border-color: transparent; }
+td.sp:not(.editing) { overflow: visible; border-right-color: transparent; }
+td.cur { box-shadow: inset 0 0 0 3px var(--paper); }
 `;
 
 const SLIDES_CSS = `
@@ -310,9 +319,12 @@ async function sheetPage(file, ed) {
   const XLSX = await import('xlsx');
   const ext = extOf(file);
   const opts = { cellFormula: true, cellStyles: true, cellNF: true, dense: false };
+  const buf = fs.readFileSync(file);
   const wb = ext === 'csv' || ext === 'tsv'
-    ? ((t) => readCsv(XLSX, t, ext === 'tsv' ? '\t' : sniffCsv(t), opts))(decodeText(fs.readFileSync(file)).text)
-    : XLSX.read(fs.readFileSync(file), { ...opts, type: 'buffer' });
+    ? ((t) => readCsv(XLSX, t, ext === 'tsv' ? '\t' : sniffCsv(t), opts))(decodeText(buf).text)
+    : XLSX.read(buf, { ...opts, type: 'buffer' });
+  // El formato de las celdas; si no se entiende, la hoja sale igual, solo con los fondos que da SheetJS
+  const styles = ext === 'xlsx' || ext === 'xlsm' ? await sheetStyles(buf).catch(() => null) : null;
   const editable = !!ed && /^(xlsx|xlsm|csv|tsv)$/.test(ext);
   const fresh = ['1', 'true', 1, true].includes(wb.Workbook?.CalcPr?.fullCalcOnLoad);
   const value = evaluator(XLSX, wb, fresh);
@@ -324,11 +336,12 @@ async function sheetPage(file, ed) {
   const isHidden = (i) => !!wb.Workbook?.Sheets?.[i]?.Hidden;
   const shown = wb.SheetNames.map((n, i) => i).filter((i) => !isHidden(i));
   if (!shown.length) shown.push(...wb.SheetNames.keys());
-  const sheets = shown.map((si, order) => {
+  const sheets = [];
+  for (const [order, si] of shown.entries()) sheets.push(await (async () => {
     const name = wb.SheetNames[si];
     const ws = wb.Sheets[name];
-    const head = `<div class="sheet${order ? '' : ' on'}" data-s="${si}" data-name="${esc(name)}">`;
-    if (!ws?.['!ref'] && !editable) return `${head}<p class="more">Hoja vacía.</p></div>`;
+    const head = (grid = true) => `<div class="sheet${order ? '' : ' on'}${grid ? '' : ' nogrid'}" data-s="${si}" data-name="${esc(name)}">`;
+    if (!ws?.['!ref'] && !editable) return `${head()}<p class="more">Hoja vacía.</p></div>`;
     const r = XLSX.utils.decode_range(ws?.['!ref'] || 'A1');
     // Para editar, desde A1 y con sitio alrededor para escribir más
     const v = editable ? { s: { r: 0, c: 0 }, e: { r: Math.max(r.e.r + 1, 29), c: Math.max(r.e.c + 1, 9) } } : r;
@@ -336,6 +349,8 @@ async function sheetPage(file, ed) {
     const lastC = Math.min(v.e.c, v.s.c + MAX_COLS - 1);
     // Celdas combinadas: la primera se extiende, las demás no se pintan
     const span = new Map();
+    const ends = new Map();
+    const st = await styles?.sheet(name, lastR).catch(() => null);
     const hidden = new Set();
     const cols = ws?.['!cols'] || [];
     // Filas y columnas ocultas: están, pero sin verse (así editar y moverse sigue cuadrando)
@@ -344,17 +359,36 @@ async function sheetPage(file, ed) {
     const seen = (a, b, off) => { let n = 0; for (let i = a; i <= b && n < 5000; i++) if (!off(i)) n++; return n; };
     for (const m of ws?.['!merges'] || []) {
       if (offR(m.s.r) || offC(m.s.c)) continue;
+      ends.set(`${m.s.r},${m.s.c}`, m.e);
       span.set(`${m.s.r},${m.s.c}`, [seen(m.s.r, m.e.r, offR), seen(m.s.c, m.e.c, offC)]);
       for (let y = m.s.r; y <= m.e.r; y++) for (let x = m.s.c; x <= m.e.c; x++) if (y !== m.s.r || x !== m.s.c) hidden.add(`${y},${x}`);
     }
+    const widthOf = (c) => cols[c]?.wpx || (cols[c]?.wch ? cols[c].wch * 7 + 10 : 0);
+    // Un texto que se ajusta no pasa del ancho de su columna (o de las que ocupa, si está combinada)
+    const room = (x, to) => { let n = 0; for (let c = x; c <= Math.min(to, lastC); c++) if (!offC(c)) n += Math.max(widthOf(c), 64); return n; };
+    // Un texto largo se extiende sobre las celdas vacías de su derecha, como en Excel, si cabe en ellas; si no,
+    // ensancha su columna
+    const spills = (y, x, text) => {
+      const need = st.spill(y, x, text);
+      let have = room(x, x);
+      if (need <= have) return 0;
+      let c = x + 1;
+      for (; c <= lastC && have < need; c++) {
+        if (hidden.has(`${y},${c}`) || span.has(`${y},${c}`) || ws[XLSX.utils.encode_cell({ r: y, c })]) return 0;
+        have += room(c, c);
+      }
+      return have >= need ? c - 1 : 0; // la última columna a la que llega
+    };
     let html = '<table><thead><tr><th class="rn"></th>';
     for (let c = v.s.c; c <= lastC; c++) {
-      const w = cols[c]?.wpx || (cols[c]?.wch ? cols[c].wch * 7 + 10 : 0);
+      const w = widthOf(c);
       html += `<th${offC(c) ? ' hidden' : ''}${w ? ` style="min-width:${Math.min(w, 420)}px"` : ''}>${XLSX.utils.encode_col(c)}</th>`;
     }
     html += '</tr></thead><tbody>';
     for (let y = v.s.r; y <= lastR; y++) {
-      html += `<tr${offR(y) ? ' hidden' : ''}><td class="rn">${y + 1}</td>`;
+      let upTo = -1; // hasta dónde llega el texto que se extiende
+      const tall = st?.height(y) || 0;
+      html += `<tr${offR(y) ? ' hidden' : ''}${tall > 22 ? ` style="height:${tall}px"` : ''}><td class="rn">${y + 1}</td>`;
       for (let x = v.s.c; x <= lastC; x++) {
         const key = `${y},${x}`;
         if (hidden.has(key)) continue;
@@ -364,20 +398,22 @@ async function sheetPage(file, ed) {
         const calc = cell?.f && (cell.v === undefined || fresh) ? value(name, addr) : undefined;
         // Recalculada: si sale lo mismo que lo guardado, como lo guardó Excel
         const useCalc = calc !== undefined && !(calc === cell.v && cell.w != null);
-        const cls = [(useCalc ? typeof calc === 'number' : cell?.t === 'n') ? 'n' : '', cell?.s?.font?.bold || cell?.s?.bold ? 'b' : ''].filter(Boolean).join(' ');
-        const fill = cell?.s?.fgColor?.rgb && cell.s.patternType === 'solid' ? ` style="background:#${String(cell.s.fgColor.rgb).slice(-6)}"` : '';
+        const cls = [(useCalc ? typeof calc === 'number' : cell?.t === 'n') ? 'n' : '', st ? st.cls(y, x, ends.get(key)?.r, ends.get(key)?.c) : cell?.s?.font?.bold || cell?.s?.bold ? 'b' : ''].filter(Boolean).join(' ');
+        const fill = st ? (st.wrap(y, x) ? ` style="max-width:${room(x, ends.get(key)?.c ?? x) + 10}px"` : '') : cell?.s?.fgColor?.rgb && cell.s.patternType === 'solid' ? ` style="background:#${String(cell.s.fgColor.rgb).slice(-6)}"` : '';
         const date = isDate(cell);
         const text = !cell ? '' : useCalc ? formatValue(XLSX, calc, cell.z, cell.f)
           : cell.t === 'e' ? errorText(cell.v) : cell.t === 'n' && localFormat(cell.z) !== cell.z ? formatValue(XLSX, cell.v, cell.z) : cell.w ?? cell.v ?? '';
         const raw = !cell ? '' : cell.f ? `=${cell.f}` : date ? dateText(cell.v) : /^(csv|tsv)$/.test(ext) ? cell.w ?? String(cell.v ?? '') : String(cell.v ?? '');
-        html += `<td data-a="${addr}"${raw ? ` data-v="${esc(raw)}"` : ''}${date && dates ? ' data-d' : ''}${offC(x) ? ' hidden' : ''}${cls ? ` class="${cls}"` : ''}${fill}${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ''}>${esc(text)}</td>`;
+        const over = !!st && !sp && !fill && cell?.t === 's' && spills(y, x, String(text));
+        if (over) upTo = over;
+        html += `<td data-a="${addr}"${raw ? ` data-v="${esc(raw)}"` : ''}${date && dates ? ' data-d' : ''}${offC(x) ? ' hidden' : ''}${cls || x < upTo ? ` class="${cls}${x < upTo ? ' sp' : ''}"` : ''}${over ? ` style="max-width:${room(x, x)}px"` : fill}${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ''}>${esc(text)}</td>`;
       }
       html += '</tr>';
     }
     html += '</tbody></table>';
     if (lastR < v.e.r || lastC < v.e.c) html += `<p class="more">Se enseñan ${lastR - v.s.r + 1} filas y ${lastC - v.s.c + 1} columnas de ${r.e.r - r.s.r + 1} × ${r.e.c - r.s.c + 1}: ábrelo para ver el resto.</p>`;
-    return `${head}${html}</div>`;
-  });
+    return `${head(st?.grid)}${html}</div>`;
+  })());
   const off = wb.SheetNames.length - shown.length;
   const tabs = shown.length > 1 || off ? `<nav class="tabs">${shown.map((i, k) => `<button data-s="${i}"${k ? '' : ' class="on"'}>${esc(wb.SheetNames[i])}</button>`).join('')}${off ? `<span class="hid">${off === 1 ? '1 hoja oculta' : `${off} hojas ocultas`}</span>` : ''}</nav>` : '';
   const script = `${editable ? editScript(ed) : ''}
@@ -563,7 +599,7 @@ try {
     if (td) pick(td);
   }
 } catch {}`;
-  return page(path.basename(file), `<div class="fx"><span class="addr">—</span><i class="fxi" hidden>fx</i><input class="val" spellcheck="false" aria-label="Contenido de la celda"></div><div class="grid">${sheets.join('')}</div>${tabs}`, { css: SHEET_CSS, script, nonce: nonceOf(), edit: editable });
+  return page(path.basename(file), `<div class="fx"><span class="addr">—</span><i class="fxi" hidden>fx</i><input class="val" spellcheck="false" aria-label="Contenido de la celda"></div><div class="grid">${sheets.join('')}</div>${tabs}`, { css: SHEET_CSS + (styles ? STYLED_CSS + styles.css() : ''), script, nonce: nonceOf(), edit: editable });
 }
 
 // PowerPoint: cada diapositiva con su título, su texto, sus tablas y sus imágenes (sin el diseño), en el
@@ -732,6 +768,43 @@ async function patched(file, data) {
   const { text, enc, bom } = decodeText(buf);
   const cells = Object.values(data.hojas || {})[0] || {};
   return encodeText(patchCsv(text, cells, ext === 'tsv' ? '\t' : sniffCsv(text)), enc, bom);
+}
+
+// Word, Excel y PowerPoint son ZIP, y su índice va al final: sin él, otro programa lo está escribiendo todavía
+// (o está dañado). true también con lo que no es un ZIP: ya dirá el conversor qué le pasa
+const ZIPPED = new Set(['docx', 'xlsx', 'xlsm', 'ods', 'pptx']);
+async function isWhole(file) {
+  let fh;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const { size } = await fh.stat();
+    if (!size) return false;
+    const headLen = Math.min(size, 4);
+    const head = Buffer.alloc(headLen);
+    await fh.read(head, 0, headLen, 0);
+    if (head.toString('latin1') !== 'PK\x03\x04'.slice(0, headLen)) return head.some((b) => b) || size < 4; // a ceros: reservado y sin escribir
+    const tail = Buffer.alloc(Math.min(size, 65557)); // el índice y su comentario, como mucho
+    await fh.read(tail, 0, tail.length, size - tail.length);
+    for (let i = tail.lastIndexOf('PK\x05\x06', undefined, 'latin1'); i >= 0; i = i ? tail.lastIndexOf('PK\x05\x06', i - 1, 'latin1') : -1) {
+      if (i + 22 <= tail.length && i + 22 + tail.readUInt16LE(i + 20) <= tail.length) return true;
+    }
+    return false;
+  } catch { return false; } finally { await fh?.close().catch(() => {}); }
+}
+const stamp = (file) => fs.promises.stat(file).then((s) => `${s.mtimeMs}:${s.size}`, () => '');
+// Espera a que esté entero. false: sigue escribiéndose; true: entero, o parado a medias (dañado)
+async function settled(file, stopped, { quiet = 2000, max = 20000 } = {}) {
+  const start = Date.now();
+  let last = null;
+  let since = start;
+  while (!stopped() && !(await isWhole(file))) {
+    const now = await stamp(file);
+    if (now !== last) { last = now; since = Date.now(); }
+    if (Date.now() - since >= quiet) return true;
+    if (Date.now() - start >= max) return false;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return true;
 }
 
 // El hilo: se abre al hacer falta, atiende varias cosas a la vez y se cierra tras un rato sin uso
@@ -953,6 +1026,19 @@ export function createDocView({ log = () => {} } = {}) {
     return null;
   }
 
+  // Un documento que otro programa está guardando: no se contesta hasta que está entero, y mientras el panel
+  // sigue enseñando la vista anterior. Si cambia a mitad de la conversión, se repite
+  async function convertWhole(file, edOf, stopped) {
+    for (let i = 0; ; i++) {
+      const ok = await settled(file, stopped);
+      if (stopped()) return '';
+      if (!ok) return page('Guardándose', `<p class="note">${esc(path.basename(file))} se está guardando. Se verá aquí en cuanto termine.</p>`);
+      const was = await stamp(file);
+      try { return await inWorker('convert', file, edOf(await fs.promises.stat(file))); }
+      catch (e) { if (i >= 3 || stopped() || await stamp(file) === was) throw e; }
+    }
+  }
+
   // edit: el origen de las vistas (convierte, guarda y sirve pdf.js); el otro, el archivo tal cual
   function serve(req, res, edit) {
     const fail = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
@@ -1009,8 +1095,9 @@ export function createDocView({ log = () => {} } = {}) {
       res.end(page('Error', `<p class="note">No se ha podido leer ${esc(path.basename(file))}: ${esc(err.message)}<br>Si se está escribiendo ahora mismo, se volverá a intentar al terminar.</p>`));
     });
     if (edit && url.searchParams.has('ver')) {
-      const ed = EDITABLE.has(ext) ? { key: keyFor(file), ver: Math.floor(st.mtimeMs) } : null;
-      if (CONVERT.has(ext) && !RAW_VIEW.has(ext)) return html(inWorker('convert', file, ed));
+      const edOf = (s) => (EDITABLE.has(ext) ? { key: keyFor(file), ver: Math.floor(s.mtimeMs) } : null);
+      const ed = edOf(st);
+      if (CONVERT.has(ext) && !RAW_VIEW.has(ext)) return html(ZIPPED.has(ext) ? convertWhole(file, edOf, () => res.destroyed) : inWorker('convert', file, ed));
       if (ext === 'pdf' && PDFJS) return html(pdfPage(file, ed, `/${token}/_pdfjs/`));
     }
     if (!edit && url.searchParams.has('ver') && RAW_VIEW.has(ext)) {
