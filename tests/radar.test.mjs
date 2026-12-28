@@ -16,6 +16,13 @@ test('tendencias de GitHub', () => {
   assert.deepEqual(radar.parseTrending('<html></html>'), []);
 });
 
+test('Hacker News: por votos y, sin enlace, el de la propia historia', () => {
+  assert.deepEqual(radar.hnStories([{ objectID: '1', title: 'A', points: 200, url: 'https://a.example' }, { objectID: '2', title: 'B', points: 300 }]), [
+    { id: '2', title: 'B', points: 300, url: 'https://news.ycombinator.com/item?id=2' },
+    { id: '1', title: 'A', points: 200, url: 'https://a.example' },
+  ]);
+});
+
 test('novedades desde la última versión vista', () => {
   const md = '# Changelog\n\n## 2.0.3\n\n- c\n\n## 2.0.2\n\n- b\n\n## 2.0.1\n\n- a\n';
   assert.deepEqual(radar.changesSince(md, '2.0.1'), [{ v: '2.0.3', body: '- c' }, { v: '2.0.2', body: '- b' }]);

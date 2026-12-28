@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, Tray, Menu, ipcMain, globalShortcut, nativeImage, nativeTheme, safeStorage, shell, dialog, Notification, screen, systemPreferences, desktopCapturer, session } from 'electron';
+import { app, BrowserWindow, WebContentsView, Tray, Menu, ipcMain, globalShortcut, nativeImage, nativeTheme, safeStorage, shell, dialog, Notification, screen, systemPreferences, desktopCapturer, session, utilityProcess } from 'electron';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +24,7 @@ import { readOutput, stopTask } from './bgtasks.mjs';
 import { createDocView, PREVIEW_EXT, listFiles } from './docview.mjs';
 import { createPreview, lockPermissions, canLoad, PREVIEW_PARTITION } from './preview.mjs';
 import { createSchedules, cleanSchedule, nextRun } from './schedules.mjs';
+import { createRoutines } from './rutinas.mjs';
 import { watchHangs } from './hangs.mjs';
 import { SELF_ID, selfPreset, prepareSelf, selfStateFile } from './mejoras.mjs';
 import { createTrimmer } from './trim.mjs';
@@ -31,6 +32,7 @@ import { createCli, parseDays } from './cli.mjs';
 import { createToolbox } from './herramientas.mjs';
 import { createRecipes } from './recetas.mjs';
 import { createOffice } from './office.mjs';
+import { createVoice, VOICE_MODEL } from './voz.mjs';
 import { z } from 'zod';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1080,6 +1082,18 @@ ipcMain.handle('sched:cloud', (_e, o) => {
   const presetId = (config.presets || []).some((p) => p.id === o?.presetId) ? o.presetId : null;
   return launchSchedTab({ presetId, name: String(o?.name || 'Rutina en la nube').slice(0, 80), prompt: prompt.slice(0, 20000) })?.id || null;
 });
+// Las que ya existen se ven y se cambian desde Configuración (rutinas.mjs), con la cuenta de la ventana.
+// Devuelven { error } en vez de lanzarlo: el mensaje llega limpio a la interfaz
+const routines = createRoutines({
+  credentials: (acc) => accounts.credentials(acc),
+  renew: (acc) => refreshUsage(accKey(acc)), // la sonda del uso es un Claude Code: si el token ha caducado, lo renueva
+});
+const routineIpc = (channel, fn) => ipcMain.handle(channel, async (e, ...args) => {
+  try { return await fn(accountOfWin(senderWin(e)), ...args); } catch (err) { return { error: String(err?.message || err) }; }
+});
+routineIpc('routines:list', (acc) => routines.list(acc));
+routineIpc('routines:update', async (acc, id, patch, from) => ({ item: await routines.update(acc, id, patch || {}, from || {}) }));
+routineIpc('routines:run', async (acc, id) => ({ ok: await routines.run(acc, id) }));
 ipcMain.handle('sched:run', (_e, id) => {
   const s = config.schedules?.find((x) => x.id === id);
   if (!s?.prompt?.trim()) return null;
@@ -2749,41 +2763,18 @@ ipcMain.handle('look:pick-bg', async (e) => {
   return dest;
 });
 
-// ---------- Dictado por voz (Whisper en local, sin clave ni coste) ----------
+// ---------- Dictado por voz (Whisper en local, en un proceso aparte: voz.mjs) ----------
 // El modelo se descarga una vez (~550 MB) a una carpeta común a la app en uso y la de pruebas.
-const WHISPER_MODEL = 'onnx-community/whisper-small';
 const WHISPER_DIR = path.join(process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(HOME, '.cache'), 'claude-assistant-whisper');
-let whisper = null;
-function loadWhisper() {
-  whisper ??= (async () => {
-    const { pipeline, env } = await import('@huggingface/transformers');
-    env.cacheDir = WHISPER_DIR;
-    const files = new Map();
-    return pipeline('automatic-speech-recognition', WHISPER_MODEL, {
-      dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
-      progress_callback: (p) => {
-        if (p.status !== 'progress' || !p.total) return;
-        files.set(p.file, p);
-        let loaded = 0, total = 0;
-        for (const f of files.values()) { loaded += f.loaded; total += f.total; }
-        send('voice:progress', { loaded, total });
-      },
-    });
-  })().catch((e) => { whisper = null; throw e; });
-  return whisper;
-}
-ipcMain.handle('voice:prepare', () => loadWhisper().then(() => true));
-// De una en una: la ventana principal y la del asistente comparten el modelo
-let whisperQueue = Promise.resolve();
-ipcMain.handle('voice:transcribe', (_e, audio) => {
-  const run = whisperQueue.then(async () => {
-    const asr = await loadWhisper();
-    const r = await asr(audio, { language: 'spanish', task: 'transcribe', chunk_length_s: 30, stride_length_s: 5 });
-    return (r.text || '').trim();
-  });
-  whisperQueue = run.catch(() => {});
-  return run;
+const voice = createVoice({
+  dir: WHISPER_DIR,
+  fork: (file, args) => utilityProcess.fork(file, args, { serviceName: 'Claude Assistant: voz', stdio: 'ignore' }),
+  onProgress: (p) => send('voice:progress', p),
+  log: logError('voz'),
 });
+ipcMain.handle('voice:prepare', () => voice.prepare());
+ipcMain.handle('voice:transcribe', (_e, audio) => voice.transcribe(audio));
+app.on('will-quit', () => voice.close());
 
 // ---------- Asistente de primer arranque: qué falta para que todo funcione ----------
 function toolVersion(file, args = ['--version']) {
@@ -2808,7 +2799,7 @@ ipcMain.handle('setup:check', async () => {
     hasKey: config.authMode === 'api-key' ? !!config.secrets.apiKey : config.authMode === 'oauth-token' ? !!config.secrets.oauthToken : false,
     git: toolVersion('git'),
     gh: toolVersion('gh'),
-    whisper: fs.existsSync(path.join(WHISPER_DIR, WHISPER_MODEL)),
+    whisper: fs.existsSync(path.join(WHISPER_DIR, VOICE_MODEL)),
     whatsapp: WHATSAPP_LINKED(),
     // Linux: Claude Code lee las imágenes del portapapeles con wl-paste (Wayland) o xclip (X11)
     clipboard: process.platform !== 'linux' || ['wl-paste', 'xclip'].some(onPath),

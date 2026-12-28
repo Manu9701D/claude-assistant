@@ -310,5 +310,20 @@ export function createAccounts({ file, legacyDecrypt, claudeExe, env }) {
 
   const activeKey = () => { const cur = active(); return cur ? keyOf(cur.account) : null; };
 
-  return { list, use, makeMain, remove, login, sendCode, cancelLogin, profile, activeKey };
+  // Token de una cuenta (sin clave, la activa), solo para leer: quien lo renueva es Claude Code
+  function credentials(key) {
+    const cur = active();
+    let entry = cur;
+    if (key && !(cur && keyOf(cur.account) === key)) {
+      const dir = profileDir(key);
+      const own = readLogin(dir, path.join(dir, '.claude.json'));
+      const mine = own && keyOf(own.account) === key ? own : null;
+      const item = load().find((a) => a.key === key);
+      const saved = item && decrypt(item.blob);
+      entry = mine && (!saved || expires(mine.oauth) >= expires(saved.oauth)) ? mine : saved;
+    }
+    return entry?.oauth?.accessToken ? { token: entry.oauth.accessToken, org: entry.account.organizationUuid, expiresAt: expires(entry.oauth) } : null;
+  }
+
+  return { list, use, makeMain, remove, login, sendCode, cancelLogin, profile, activeKey, credentials };
 }

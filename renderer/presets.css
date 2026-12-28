@@ -237,6 +237,16 @@ body.has-bg .picker-sub { color: var(--text-2); } /* sobre una imagen de fondo, 
 .sched-foot { justify-content: flex-end; }
 .sched-foot .field-help { flex: 1; color: var(--err); }
 
+.sched-head { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.sched-head-row { display: flex; align-items: center; gap: 6px; margin: 26px 0 8px; }
+.sched-head-row .sched-head { margin: 0 auto 0 0; }
+#routine-refresh.busy svg { animation: sched-spin 1s linear infinite; }
+@keyframes sched-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #routine-refresh.busy svg { animation: none; opacity: .5; } }
+#routine-status { margin: 0 0 8px; }
+#routine-status:empty { display: none; }
+#routine-status.err, .sched-meta .bad { color: var(--err); }
+
 /* Configuración › Memoria */
 .mem-wrap { display: grid; grid-template-columns: 210px 1fr; gap: 12px; min-height: 340px; }
 .mem-files { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: 420px; padding-right: 2px; }

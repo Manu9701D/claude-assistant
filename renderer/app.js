@@ -4337,7 +4337,7 @@ function showSettingsTab(tab) {
   form.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   form.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab));
   if (tab === 'ext') renderSettingsExt();
-  if (tab === 'sched') { schedEditing = null; renderSched(); }
+  if (tab === 'sched') { schedEditing = null; renderSched(); loadRoutines(); }
   if (tab === 'memory') renderMemory();
 }
 form.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => showSettingsTab(b.dataset.tab)));
@@ -4496,7 +4496,7 @@ async function renderAccountChip() {
   accountEl.setAttribute('aria-label', `Cuenta: ${a.email}`);
 }
 accountEl.addEventListener('click', () => openAccountMenu(accountEl, 'right'));
-api.onAccountsChanged(() => { extList = null; renderAccountChip(); if ($('#settings').open) renderAccounts(); });
+api.onAccountsChanged(() => { extList = null; routinesReset(); renderAccountChip(); if ($('#settings').open) renderAccounts(); });
 // Guardada desde otra ventana (apariencia, tema…) o presets cambiados por Claude (MCP presets)
 api.onConfigChanged((cfg) => {
   applyConfigUi(cfg);
@@ -5339,6 +5339,7 @@ toolsEvents($('#pe-tools'), $('#pe-tools-q'), 'preset', () => ({ base: state.con
 // Se guardan al momento (no con «Guardar»): así «Ejecutar ahora» usa lo que se ve
 const SCHED_DAYS = [[1, 'L', 'lunes'], [2, 'M', 'martes'], [3, 'X', 'miércoles'], [4, 'J', 'jueves'], [5, 'V', 'viernes'], [6, 'S', 'sábado'], [0, 'D', 'domingo']];
 let schedEditing = null; // id de la tarea en edición, 'new' o null
+let routineEditing = null; // la rutina en la nube en edición (schedEditing es entonces su id)
 const schedList = () => state.config?.schedules || [];
 function schedWhen(s) {
   if (s.every) return s.every % 60 ? `Cada ${s.every} min` : s.every === 60 ? 'Cada hora' : `Cada ${s.every / 60} h`;
@@ -5367,12 +5368,19 @@ function renderSched() {
       <button type="button" class="icon-btn sm" data-act="edit" title="Editar">${I.pencil}</button>
       <button type="button" class="icon-btn sm sched-del" data-act="delete" title="Eliminar">${I.x}</button>
     </div>`;
-  }).join('') : schedEditing ? '' : '<div class="ext-empty">Todavía no hay tareas programadas.</div>';
+  }).join('') : schedEditing && !routineEditing ? '' : '<div class="ext-empty">Todavía no hay tareas programadas.</div>';
+  if (!schedEditing) routineEditing = null;
   const ed = $('#sched-edit');
+  // El formulario, debajo de la lista de lo que se edita (sin moverlo si ya está: perdería el foco)
+  const place = $(routineEditing ? '#routine-status' : '#sched-list');
+  if (place.nextElementSibling !== ed) place.after(ed);
   ed.hidden = !schedEditing;
   $('#sched-add').hidden = !!schedEditing;
 }
 function openSchedEditor(s) {
+  routineEditing = null;
+  $('#sched-prompt').disabled = false;
+  form.querySelectorAll('[name=schedMode]').forEach((x) => { x.closest('label').hidden = x.value === 'keep'; });
   schedEditing = s?.id || 'new';
   s ||= { name: '', presetId: presets()[0]?.id || null, prompt: '', every: 0, days: [1, 2, 3, 4, 5], time: '09:00' };
   $('#sched-name').value = s.name;
@@ -5393,10 +5401,13 @@ function openSchedEditor(s) {
 }
 function syncSchedMode() {
   document.querySelectorAll('.sched-when').forEach((el) => { el.hidden = el.dataset.mode !== form.schedMode.value; });
-  const cloud = form.schedWhere.value === 'cloud';
+  const cloud = !routineEditing && form.schedWhere.value === 'cloud';
+  $('#sched-preset-field').hidden = !!routineEditing;
+  $('#sched-model-field').hidden = $('#sched-keep').hidden = !routineEditing;
+  $('#sched-note').hidden = !routineEditing;
   $('#sched-cloud-help').hidden = !cloud;
-  $('#sched-save').textContent = cloud ? 'Crear en la nube' : 'Guardar tarea';
-  $('#sched-every').min = cloud ? 60 : 5; // las rutinas de la nube, como mucho una vez por hora
+  $('#sched-save').textContent = routineEditing ? 'Guardar rutina' : cloud ? 'Crear en la nube' : 'Guardar tarea';
+  $('#sched-every').min = $('#sched-every').step = cloud || routineEditing ? 60 : 5; // las rutinas de la nube, como mucho una vez por hora
 }
 // Abre una pestaña con /schedule (Claude Code crea y gestiona las rutinas de claude.ai) y la enseña
 async function cloudSchedule(o) {
@@ -5416,6 +5427,7 @@ $('#sched-cancel').onclick = () => { schedEditing = null; renderSched(); };
 form.querySelectorAll('[name=schedMode], [name=schedWhere]').forEach((r) => r.addEventListener('change', syncSchedMode));
 $('#sched-save').onclick = async () => {
   const msg = $('#sched-msg');
+  if (routineEditing) return saveRoutine(msg);
   const every = form.schedMode.value === 'every' ? Math.max(5, parseInt($('#sched-every').value, 10) || 0) : 0;
   const days = [...$('#sched-days').querySelectorAll('input:checked')].map((i) => Number(i.value));
   const prompt = $('#sched-prompt').value.trim();
@@ -5470,6 +5482,144 @@ $('#sched-list').addEventListener('change', (e) => {
   if (e.target.dataset.act !== 'toggle') return;
   const id = e.target.closest('.sched-item').dataset.id;
   saveSchedules(schedList().map((x) => (x.id === id ? { ...x, enabled: e.target.checked, created: e.target.checked ? Date.now() : x.created } : x)));
+});
+
+// ---------- Rutinas en la nube (rutinas.mjs): las de claude.ai con la cuenta de esta ventana ----------
+const cloud = { list: null, error: '', more: false, loading: false, seq: 0 };
+$('#routine-refresh').innerHTML = I.retry;
+const schedTabOpen = () => $('#settings').open && !!form.querySelector('[data-panel=sched].active');
+const routineUrl = (id) => `https://claude.ai/code/routines/${encodeURIComponent(id)}`;
+function routineModel(id) {
+  return state.meta.models.find((m) => m.value !== 'default' && (m.resolvedModel || m.value) === id)?.displayName || id;
+}
+function renderRoutines() {
+  const st = $('#routine-status');
+  st.classList.toggle('err', !!cloud.error);
+  st.textContent = cloud.error ? `${cloud.error}${cloud.list ? '' : ' Puedes verlas con «Abrir /schedule».'}`
+    : !cloud.list ? 'Cargando tus rutinas de claude.ai…'
+      : cloud.more ? 'Hay más rutinas de las que caben aquí: el resto, en claude.ai.' : '';
+  $('#routine-refresh').classList.toggle('busy', cloud.loading);
+  $('#routine-list').innerHTML = !cloud.list ? '' : cloud.list.length ? cloud.list.map((r) => {
+    const meta = [r.onceAt ? `Una vez, ${fmtWhen(r.onceAt)}` : r.when || 'Sin horario', routineModel(r.model), r.nextRun && !r.onceAt ? `próxima: ${fmtWhen(r.nextRun)}` : '', r.lastRun ? `última: ${fmtWhen(r.lastRun)}` : ''].filter(Boolean).map(esc);
+    if (r.failed) meta.push('<span class="bad">la última falló</span>');
+    if (r.stopped) meta.push(`<span class="bad" title="${esc(r.stopped)}">detenida por claude.ai</span>`);
+    const off = r.busy ? ' disabled' : '';
+    return `<div class="sched-item${r.enabled ? '' : ' off'}" data-id="${esc(r.id)}">
+      <input type="checkbox" class="switch" data-act="toggle"${r.enabled ? ' checked' : ''}${off} title="${r.enabled ? 'Activa' : 'Pausada'}">
+      <div class="sched-info"><div class="sched-name" title="${esc(r.name)}">${esc(r.name)}</div><div class="sched-meta">${meta.join(' · ')}</div></div>
+      <button type="button" class="icon-btn sm" data-act="run"${off} title="Ejecutar ahora en la nube (gasta plan)">${I.play}</button>
+      <button type="button" class="icon-btn sm" data-act="edit"${off} title="Editar">${I.pencil}</button>
+      <a class="icon-btn sm" href="${esc(routineUrl(r.id))}" target="_blank" title="Abrir en claude.ai (resultados, conectores, eliminar)">${I.external}</a>
+    </div>`;
+  }).join('') : '<div class="ext-empty">No tienes rutinas en la nube.</div>';
+}
+async function loadRoutines() {
+  const seq = ++cloud.seq;
+  cloud.loading = true;
+  renderRoutines();
+  const r = await api.routines();
+  if (seq !== cloud.seq) return; // otra carga más nueva, un cambio o un cambio de cuenta
+  cloud.loading = false;
+  cloud.error = r.error || '';
+  if (!r.error) { cloud.list = r.list; cloud.more = r.more; }
+  renderRoutines();
+}
+// Otra cuenta: sus rutinas son otras
+function routinesReset() {
+  cloud.seq++;
+  cloud.list = null;
+  cloud.error = '';
+  cloud.loading = false;
+  if (routineEditing) { schedEditing = null; renderSched(); }
+  if (schedTabOpen()) loadRoutines();
+}
+// Guarda un cambio; devuelve el error, si lo hay
+async function patchRoutine(id, patch, from) {
+  const { list } = cloud;
+  const put = (x) => { if (cloud.list === list) { const i = list.findIndex((y) => y.id === id); if (i >= 0) list[i] = { ...list[i], ...x }; renderRoutines(); } };
+  cloud.seq++; // lo que se estuviera cargando ya es viejo
+  cloud.loading = false;
+  put({ busy: true });
+  const r = await api.updateRoutine(id, patch, from);
+  put({ ...r.item, busy: false });
+  return r.error || '';
+}
+function openRoutineEditor(r) {
+  routineEditing = r;
+  schedEditing = r.id;
+  $('#sched-name').value = r.name;
+  $('#sched-prompt').value = r.prompt ?? '';
+  $('#sched-prompt').disabled = r.prompt == null;
+  const models = state.meta.models.filter((m) => m.value !== 'default').map((m) => [m.resolvedModel || m.value, m.displayName]);
+  if (!models.some(([v]) => v === r.model)) models.unshift([r.model, r.model || 'El de claude.ai']);
+  $('#sched-model').innerHTML = models.map(([v, name]) => `<option value="${esc(v)}">${esc(name)}</option>`).join('');
+  $('#sched-model').value = r.model;
+  const s = r.schedule || { every: 0, days: [1, 2, 3, 4, 5], time: '09:00' };
+  $('#sched-days').innerHTML = SCHED_DAYS.map(([n, short, name]) => `<label title="${name}"><input type="checkbox" value="${n}"${s.days.includes(n) ? ' checked' : ''}><span>${short}</span></label>`).join('');
+  $('#sched-time').value = s.time;
+  $('#sched-every').value = s.every || 60;
+  form.schedMode.value = 'keep';
+  $('#sched-keep-text').textContent = r.onceAt ? `Una vez, ${fmtWhen(r.onceAt)}` : r.when || 'Sin horario: se lanza a mano, por la API o con un evento de GitHub';
+  // Las de una sola vez cambian de fecha en claude.ai
+  form.querySelectorAll('[name=schedMode]:not([value=keep])').forEach((x) => { x.closest('label').hidden = !!r.onceAt; });
+  $('#sched-edit').querySelector('[name=schedWhere]').closest('.field').hidden = true;
+  $('#sched-note').textContent = [
+    r.prompt == null ? 'El prompt de esta rutina solo se puede cambiar en claude.ai.' : '',
+    r.foreign ? `Ahora va en hora ${r.zone}; si cambias el horario, quedará en la de este equipo.` : '',
+    `${r.connectors.length ? `Conectores: ${r.connectors.join(', ')}. ` : ''}Los conectores, el entorno y los repositorios no se tocan.`,
+  ].filter(Boolean).join(' ');
+  $('#sched-msg').textContent = '';
+  syncSchedMode();
+  renderSched();
+  $('#sched-edit').scrollIntoView({ block: 'nearest' });
+  $('#sched-name').focus({ preventScroll: true });
+}
+async function saveRoutine(msg) {
+  const r = routineEditing;
+  const patch = {};
+  const from = {};
+  const set = (k, v) => { if (v !== r[k]) { patch[k] = v; from[k] = r[k]; } };
+  set('name', $('#sched-name').value.trim());
+  if (r.prompt != null) set('prompt', $('#sched-prompt').value.trim() === r.prompt.trim() ? r.prompt : $('#sched-prompt').value.trim());
+  set('model', $('#sched-model').value);
+  if (form.schedMode.value !== 'keep') {
+    const every = form.schedMode.value === 'every' ? parseInt($('#sched-every').value, 10) || 0 : 0;
+    const days = [...$('#sched-days').querySelectorAll('input:checked')].map((i) => Number(i.value));
+    if (form.schedMode.value === 'every' && !every) { msg.textContent = 'Falta cada cuánto.'; return; }
+    if (!every && !days.length) { msg.textContent = 'Elige al menos un día.'; return; }
+    patch.schedule = { every, days, time: $('#sched-time').value };
+    from.cron = r.cron;
+  }
+  if (patch.name === '') { msg.textContent = 'Falta el nombre.'; return; }
+  if (patch.prompt === '') { msg.textContent = 'Falta el prompt.'; return; }
+  if (Object.keys(patch).length) {
+    msg.textContent = '';
+    $('#sched-save').disabled = true;
+    const error = await patchRoutine(r.id, patch, from);
+    $('#sched-save').disabled = false;
+    if (routineEditing !== r) { if (error) toast(error); return; } // se canceló o se abrió otra mientras tanto
+    if (error) { msg.textContent = error; return; }
+  }
+  schedEditing = null;
+  renderSched();
+}
+$('#routine-refresh').onclick = () => loadRoutines();
+$('#routine-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-act]');
+  const r = cloud.list?.find((x) => x.id === btn?.closest('.sched-item')?.dataset.id);
+  if (!r) return;
+  if (btn.dataset.act === 'edit') openRoutineEditor(r);
+  else if (btn.dataset.act === 'run') {
+    btn.disabled = true;
+    const res = await api.runRoutine(r.id);
+    btn.disabled = false;
+    toast(res.error || `«${r.name}» se está ejecutando en la nube. El resultado, en claude.ai.`);
+  }
+});
+$('#routine-list').addEventListener('change', async (e) => {
+  if (e.target.dataset.act !== 'toggle') return;
+  const error = await patchRoutine(e.target.closest('.sched-item').dataset.id, { enabled: e.target.checked });
+  if (error) toast(error);
 });
 
 // ---------- Configuración › Memoria: memoria automática de Claude Code por carpeta y ~/.claude/CLAUDE.md ----------

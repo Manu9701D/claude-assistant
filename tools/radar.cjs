@@ -46,6 +46,10 @@ function parseTrending(html) {
   }).filter(Boolean);
 }
 
+// Historias de Hacker News, de más a menos votos
+const hnStories = (hits) => hits.map((h) => ({ id: h.objectID, title: String(h.title || '').slice(0, 160), points: h.points || 0, url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}` }))
+  .sort((a, b) => b.points - a.points).slice(0, 25);
+
 // Las versiones del registro de cambios de Claude Code posteriores a «since»
 function changesSince(md, since) {
   const parts = md.split(/^## (?=\d)/m).slice(1).map((p) => ({ v: p.slice(0, p.indexOf('\n')).trim(), body: p.slice(p.indexOf('\n')).trim() }));
@@ -71,6 +75,8 @@ async function main() {
   fs.mkdirSync(DIR, { recursive: true });
   const today = day();
   const seen = readJson(SEEN) || { repos: {}, cc: {} }; // repos: nombre -> día en que salió; cc: { dia, desde, ultima }
+  seen.hn ||= {}; // historias de Hacker News: id -> día en que salió
+  for (const id of Object.keys(seen.hn)) if (seen.hn[id] < daysAgo(10)) delete seen.hn[id];
   const out = [`# Datos del ${today}`];
   const jobs = []; // las secciones se consultan a la vez y salen en este orden
   const section = (title, fn) => jobs.push((async () => {
@@ -154,6 +160,11 @@ async function main() {
   }
   // Rust aparte: es donde salen antes las piezas nativas que podrían sustituir a algo de la app
   section('Tendencias de GitHub: Rust, esta semana', async () => fresh(parseTrending(await get('https://github.com/trending/rust?since=weekly'))));
+  // Lo que se hace viral fuera de GitHub (API pública de Hacker News, sin cuenta)
+  section('Hacker News: lo más votado de los últimos 3 días', async () => {
+    const r = await get(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=40&numericFilters=points%3E150,created_at_i%3E${Math.floor(Date.now() / 1000) - 3 * 86400}`, true);
+    return hnStories(r.hits).filter((h) => (seen.hn[h.id] ||= today) === today).map((h) => `- ▲${h.points} ${h.title} · ${h.url}`).join('\n');
+  });
   for (const [title, q, age] of SEARCHES) {
     section(`Repositorios nuevos: ${title} (creados en los últimos ${age} días)`, async () => {
       const r = await get(`https://api.github.com/search/repositories?q=${encodeURIComponent(`${q} created:>${daysAgo(age)}`)}&sort=stars&per_page=12`, true);
@@ -189,5 +200,5 @@ function send() {
   console.log(`Enviadas al asistente móvil: ${ideas.map((i) => i.id).join(', ') || 'ninguna idea abierta'}.`);
 }
 
-module.exports = { parseTrending, changesSince, groupLog, parseIdeas };
+module.exports = { parseTrending, hnStories, changesSince, groupLog, parseIdeas };
 if (require.main === module) (process.argv[2] === 'enviar' ? (async () => send())() : main()).catch((e) => { console.error(e.message); process.exit(1); });

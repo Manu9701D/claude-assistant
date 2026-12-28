@@ -845,11 +845,13 @@
         <section data-panel="sched">
           <h3>Tareas programadas</h3>
           <p class="field-help" style="margin:-10px 0 14px">A su hora, la app abre una pestaña con el preset elegido y le manda el prompt; al terminar te avisa y el resultado queda en esa pestaña. Funcionan mientras la app está abierta (también en la bandeja); si estaba cerrada a su hora, se lanzan al abrirla, como mucho 12 h después. Para que se ejecute con el PC apagado, elige «En la nube».</p>
+          <h4 class="sched-head">En este PC</h4>
           <div id="sched-list" class="sched-list"></div>
           <div id="sched-edit" class="sched-edit" hidden>
             <div class="row">
               <div class="field" style="flex:1"><span class="field-label">Nombre</span><input id="sched-name" placeholder="p. ej. Resumen del correo"></div>
-              <div class="field" style="flex:1"><span class="field-label">Preset</span><select id="sched-preset"></select></div>
+              <div class="field" style="flex:1" id="sched-preset-field"><span class="field-label">Preset</span><select id="sched-preset"></select></div>
+              <div class="field" style="flex:1" id="sched-model-field" hidden><span class="field-label">Modelo</span><select id="sched-model"></select></div>
             </div>
             <div class="field">
               <span class="field-label">Dónde</span>
@@ -857,16 +859,18 @@
                 <label><input type="radio" name="schedWhere" value="local"><span>En este PC</span></label>
                 <label><input type="radio" name="schedWhere" value="cloud"><span>En la nube</span></label>
               </div>
-              <span class="field-help" id="sched-cloud-help" hidden>Se crea como rutina de Claude Code en claude.ai y se ejecuta allí, con el PC apagado: en un entorno en la nube, sin tus archivos de este equipo (puede clonar un repositorio de GitHub y usar tus conectores). Al guardar se abre una pestaña con <code>/schedule</code> para terminar de crearla; luego se gestiona desde «Rutinas en la nube».</span>
+              <span class="field-help" id="sched-cloud-help" hidden>Se crea como rutina de Claude Code en claude.ai y se ejecuta allí, con el PC apagado: en un entorno en la nube, sin tus archivos de este equipo (puede clonar un repositorio de GitHub y usar tus conectores). Al guardar se abre una pestaña con <code>/schedule</code> para terminar de crearla; luego se cambia desde aquí, en «En la nube».</span>
             </div>
             <div class="field"><span class="field-label">Prompt</span><textarea id="sched-prompt" rows="4" placeholder="Lo que Claude debe hacer cada vez"></textarea></div>
             <div class="field">
               <span class="field-label">Cuándo</span>
               <div class="segmented">
+                <label id="sched-keep" hidden><input type="radio" name="schedMode" value="keep"><span>El que tiene</span></label>
                 <label><input type="radio" name="schedMode" value="days"><span>Días y hora</span></label>
                 <label><input type="radio" name="schedMode" value="every"><span>Cada cierto tiempo</span></label>
               </div>
             </div>
+            <div class="sched-when" data-mode="keep" id="sched-keep-text"></div>
             <div class="sched-when" data-mode="days">
               <div class="sched-days" id="sched-days"></div>
               <input type="time" id="sched-time" value="09:00">
@@ -874,9 +878,17 @@
             <div class="sched-when" data-mode="every">
               <span>Cada</span><input type="number" id="sched-every" min="5" step="5" value="60"><span>minutos</span>
             </div>
+            <span class="field-help" id="sched-note" hidden></span>
             <div class="row sched-foot"><span id="sched-msg" class="field-help"></span><button type="button" class="btn" id="sched-cancel">Cancelar</button><button type="button" class="btn primary" id="sched-save">Guardar tarea</button></div>
           </div>
-          <div class="row"><button type="button" class="btn sm" id="sched-add">+ Nueva tarea</button><button type="button" class="btn sm" id="sched-cloud-list" title="Ver, ejecutar o cambiar tus rutinas de claude.ai (/schedule)">Rutinas en la nube</button></div>
+          <div class="row"><button type="button" class="btn sm" id="sched-add">+ Nueva tarea</button></div>
+          <div class="sched-head-row">
+            <h4 class="sched-head">En la nube</h4>
+            <button type="button" class="icon-btn sm" id="routine-refresh" title="Actualizar"></button>
+            <button type="button" class="btn sm ghost" id="sched-cloud-list" title="Abre una pestaña con /schedule list: para pedirle a Claude lo que no se puede cambiar aquí (conectores, repositorio…)">Abrir /schedule</button>
+          </div>
+          <p class="field-help" id="routine-status"></p>
+          <div id="routine-list" class="sched-list"></div>
         </section>
 
         <section data-panel="memory">
