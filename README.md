@@ -100,7 +100,7 @@ En la vista de terminal:
 - La pregunta de confianza de la carpeta se acepta sola.
 - Si Claude Code se cierra, Enter vuelve a abrir la misma conversación.
 - WhatsApp llega a las pestañas como servidor MCP local por HTTP (`mcp-http.mjs`). El asistente por voz también trabaja en una pestaña de terminal. Solo la lectura del uso del plan, la lista de modelos y comandos y el desglose del contexto usan el SDK (`@anthropic-ai/claude-agent-sdk`), sin abrir conversaciones. Pestañas y sondas usan el mismo Claude Code: el configurado en Configuración o, si no, la instalación más nueva que haya en el equipo (la nativa de `~/.local/bin`, la de `npm -g` o la que trae el SDK), así que basta con `claude update` para tener los modelos nuevos; si se actualiza con la app abierta, la siguiente pestaña ya lo usa y la lista de modelos se recarga.
-- Si Claude Code cambia los textos que la app lee en su pantalla (plan, modo, «Switch model?»), lo apunta en `errores.log` de la carpeta de datos.
+- Si Claude Code cambia los textos que la app lee en su pantalla (plan, modo, «Switch model?»), lo apunta en `errores.log` de la carpeta de datos. Ahí van también los errores de la propia app, los de la interfaz incluidos (el mensaje y el punto del código, sin repetidos).
 
 ## Versión de terminal (sin SDK)
 

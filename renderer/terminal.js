@@ -830,6 +830,7 @@ function disposeTerm(id) {
 }
 
 new ResizeObserver(() => {
+  if (!terms.size) return; // la primera vez puede llegar antes de que cargue app.js (state)
   const t = terms.get(state.activeId);
   if (t && !termHost.hidden) fitTerm(t);
 }).observe(termHost);

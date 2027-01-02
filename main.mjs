@@ -78,6 +78,11 @@ const logError = (kind) => (err) => {
 };
 process.on('uncaughtException', logError('uncaughtException'));
 process.on('unhandledRejection', logError('unhandledRejection'));
+// Una ventana cuyo proceso se cae (los <webview> no: el navegador integrado apunta los suyos)
+app.on('render-process-gone', (_e, wc, d) => {
+  if (d.reason === 'clean-exit' || wc.getType() === 'webview') return;
+  logError('ventana caída')(`${d.reason} (${d.exitCode}) · ${path.basename(wc.getURL().split(/[?#]/)[0])}`);
+});
 // Cuelgues de las interfaces o del proceso principal, con dónde estaban (cuelgues.log). Antes de registrar
 // ningún mensaje de la interfaz: los envuelve para saber cuál se atendía
 watchHangs(DATA_DIR, () => {
@@ -2505,7 +2510,7 @@ ipcMain.handle('claude:settings', (_e, cwd) => {
     return { scope, file, exists: !!data || !!error, error, hooks: data?.hooks || {}, permissions: data?.permissions || {} };
   });
 });
-// La interfaz no encuentra algo que esperaba de Claude Code (ver SCREEN en terminal.js)
+// La interfaz no encuentra algo que esperaba de Claude Code (ver SCREEN en terminal.js) o ha fallado (errores.js)
 ipcMain.on('log:error', (_e, kind, text) => logError(String(kind).slice(0, 40))(String(text).slice(0, 4000)));
 ipcMain.handle('usage:get', (e) => usageOfWin(senderWin(e)));
 ipcMain.handle('usage:refresh', async (e) => {
